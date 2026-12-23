@@ -610,12 +610,12 @@ function reviewGame(game, signal) {
 // ---------- Exercises: one position, one good move ----------
 
 // `answers` (uci list) is for positions where theory, not the engine, decides the right move.
-function exercise(signal, { fen, title, prompt, explanation, answers, done, onResult = () => {}, top }) {
+function exercise(signal, { fen, title, prompt, explanation, answers, done, onResult = () => {}, onFixed = () => {}, top }) {
   const side = new Chess(fen).turn(), talk = coachBubble();
   const reveal = button('Show answer', guard(async () => {
     const line = answers ? { pv: answers.slice(0, 1) } : await engine.analyse(fen, signal);
     if (first) { first = false; onResult(false); }
-    solved(line, 'The answer: ', false);
+    solved(line, 'The answer: ');
   }), 'small');
   const board = new Board({ flipped: side === 'b', onMove: guard(answer) });
   let first = true;
@@ -624,11 +624,13 @@ function exercise(signal, { fen, title, prompt, explanation, answers, done, onRe
   talk.say(h('p', {}, prompt));
   board.show(fen, {}, false); board.movable = true;
 
-  function solved(line, lead, good = true) {
+  // `uci` is the player's own move, or missing when the answer was shown.
+  function solved(line, lead, uci) {
+    const good = !!uci, move = uci ?? line.pv[0];
     board.movable = false; reveal.hidden = true;
-    board.show(fen, { arrows: [[line.pv[0], 'best']] });
+    board.show(afterMove(fen, move), { last: move, badge: good && { sq: move.slice(2, 4), cls: 'excellent' } });
     board.el.classList.remove('wrong'); board.el.classList.toggle('right', good);
-    talk.say(h('p', { className: good ? 'verdict best' : 'verdict' }, good ? html('span', '', badgeHtml('best')) : null, `${lead}${coach.sanLine(fen, line.pv)}`), explanation ? h('p', {}, explanation) : null);
+    talk.say(h('p', { className: good ? 'verdict best' : 'verdict' }, good ? html('span', '', badgeHtml('excellent')) : null, `${lead}${coach.sanLine(fen, line.pv)}`), explanation ? h('p', {}, explanation) : null);
     done.classList.add('primary');
   }
   async function answer(uci) {
@@ -640,15 +642,16 @@ function exercise(signal, { fen, title, prompt, explanation, answers, done, onRe
     const tried = await tryMove(fen, uci, signal), ok = answers ? answers.includes(uci) : tried.ok;
     const before = answers && ok ? { ...tried.before, pv: [uci] } : tried.before;
     reveal.disabled = false;
-    if (first) { first = false; onResult(ok); }
-    if (ok) { playSignal('good'); return solved(before, uci === tried.before.pv[0] || answers ? 'Correct. ' : 'Correct, that works too. Main line: '); }
+    if (first) { first = false; onResult(ok); } else if (ok) onFixed();
+    if (ok) { playSignal('good'); return solved(before, uci === tried.before.pv[0] || answers ? 'Correct. ' : 'Correct, that works too. Main line: ', uci); }
     playSignal('bad');
+    board.show(c.fen(), { last: uci, badge: { sq: uci.slice(2, 4), cls: 'miss' } });
     const j = coach.judge(fen, uci, tried.before, tried.after);
     // Say what goes wrong without giving the answer away.
     const why = /^(You|Better)/.test(j.text ?? 'You') ? 'There is something stronger.' : j.text.replace(/ Better was .*$/, '');
     talk.say(h('p', { className: 'verdict mistake' }, `${mv.san} is not it.`), h('p', {}, `${why} Try again.`));
     board.el.classList.remove('wrong'); board.el.getBoundingClientRect(); board.el.classList.add('wrong');
-    setTimeout(() => { board.show(fen); board.movable = true; }, 450);
+    setTimeout(() => { if (!reveal.hidden) { board.show(fen); board.movable = true; } }, 1200);
   }
 }
 
@@ -669,13 +672,17 @@ function puzzles(signal) {
       h('p', {}, 'Review more games to add puzzles from your own mistakes.'), h('div', { className: 'row' }, button('Play a game', () => go('play'), 'primary'), button('Import games', () => go('import')))));
     return;
   }
-  const p = due[0], next = button('Next puzzle', () => go('puzzles'), 'small');
+  const p = due[0], next = button('Next puzzle', () => {
+    if (p.due <= now) { p.due = Date.now(); keep(); } // skipped: goes to the back of the queue
+    go('puzzles');
+  }, 'small');
   const top = h('div', { className: 'plate quiet puzzle-top' }, h('strong', {}, p.type ? 'From one of your games' : 'Starter puzzle'),
     h('span', { className: 'muted small' }, `${due.length} to do · streak ${S.streak}`));
   exercise(signal, {
     fen: p.fen, title: 'Puzzle', top, done: next,
     prompt: p.type ? `You went wrong in this position before. ${coach.LABEL[p.type] ? `The theme: ${coach.LABEL[p.type].toLowerCase()}.` : ''} Find the best move.` : 'Find the best move.',
     onResult: ok => { Object.assign(p, coach.schedule(p, ok, Date.now())); S.streak = ok ? S.streak + 1 : 0; if (ok) S.solved++; keep(); },
+    onFixed: () => { p.due = Date.now() + 864e5; keep(); }, // solved after a miss: back tomorrow, not today
   });
 }
 
