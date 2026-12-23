@@ -29,6 +29,7 @@ export function cleanState(raw) {
     level: num(s.level), coach: s.coach !== false, solved: num(s.solved) ?? 0, streak: num(s.streak) ?? 0,
     history: arr(s.history).filter(x => x && num(x.t) !== null && num(x.level) !== null).slice(-50),
     lessons: arr(s.lessons).filter(x => typeof x === 'string'),
+    openings: arr(s.openings).filter(x => typeof x === 'string'),
     games: arr(s.games).filter(g => g && str(g.id) && Array.isArray(g.moves) && playable(g)).map(g => ({
       id: g.id, white: str(g.white), black: str(g.black), whiteElo: num(g.whiteElo), blackElo: num(g.blackElo),
       result: str(g.result), date: str(g.date), speed: str(g.speed), opening: str(g.opening), side: side(g.side),

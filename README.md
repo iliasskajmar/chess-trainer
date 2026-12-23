@@ -15,6 +15,7 @@ Free, with nothing to install and no account. It works on computers and phones.
 - **Plan** by drawing on the board: right-click and drag for an arrow, right-click a square to highlight it, left-click to clear.
 - **Solve puzzles** made from your own mistakes.
 - **Learn** with short lessons: safe captures, basic checkmates, forks and pins, and key endgames.
+- **Openings**: 12 openings and 29 lines, with the reason for each move, then from memory.
 - **Import** your games from Chess.com, Lichess or a PGN file.
 
 Your progress is saved only in your browser. Use **Download backup** at the bottom of the page to keep a copy.
@@ -38,9 +39,10 @@ Plain HTML, CSS and JavaScript, with no framework and no server. The chess engin
 | File | What it does |
 |---|---|
 | `index.html`, `style.css` | The page and its look |
-| `js/app.js` | The screens: play, review, puzzles, lessons, import |
+| `js/app.js` | The screens: play, review, puzzles, lessons, openings, import |
 | `js/coach.js` | Grades each move and explains mistakes |
 | `js/engine.js` | Talks to the Stockfish chess engine |
+| `js/openings.js` | The opening lines: edit this file to add your own |
 | `js/lessons.js` | Lessons and starter puzzles: edit this file to add your own |
 
 ## Licence

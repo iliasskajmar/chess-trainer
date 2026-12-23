@@ -34,7 +34,7 @@ export class Board {
     this.ink = document.createElement('div');
     this.ink.className = 'over';
     this.drawn = new Set(); // the player's own marks: 'e2e4' is an arrow, 'e4e4' a highlighted square
-    this.grid.addEventListener('contextmenu', e => e.preventDefault());
+    this.el.addEventListener('contextmenu', e => e.preventDefault()); // the wooden edge too
     this.grid.addEventListener('pointerdown', e => {
       if (e.button === 2) return this.#draw(e);
       if (!e.button && this.drawn.size) { this.drawn.clear(); this.#ink(); }

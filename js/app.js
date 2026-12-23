@@ -1,14 +1,16 @@
 import { Chess, DEFAULT_POSITION } from '../vendor/chess.js';
 import { Board, badgeHtml, pieceSvg } from './board.js';
 import * as coach from './coach.js';
-import { createEngine } from './engine.js';
+import { analyseAll, createEngine } from './engine.js';
 import { fetchGames, parseMany } from './importer.js';
 import { LESSONS, STARTERS } from './lessons.js';
+import { OPENINGS, steps } from './openings.js';
 import { isMuted, playMove, playSignal, setMuted } from './sound.js';
 import { cleanState, load, save } from './state.js';
 
 const { toMove, winPct } = coach;
-const engine = createEngine(new Worker('vendor/stockfish-19-lite-single.js'));
+const newWorker = () => new Worker('vendor/stockfish-19-lite-single.js');
+const engine = createEngine(newWorker());
 const main = document.querySelector('main'), toastEl = document.querySelector('#toast');
 let S = load(), leave = new AbortController();
 
@@ -37,7 +39,7 @@ const guard = fn => async (...args) => {
   try { await fn(...args); } catch (e) { if (e.name !== 'AbortError') { console.error(e); toast(e.message, 'bad'); } }
 };
 
-const SCREENS = { home, play, import: importScreen, review, puzzles, lessons };
+const SCREENS = { home, play, import: importScreen, review, puzzles, lessons, openings };
 function go(name, arg) {
   leave.abort();
   leave = new AbortController();
@@ -447,17 +449,24 @@ function askSide(game) {
 
 // Shows the game flicking past on the board while the engine works through it.
 async function analyseGame(game, signal, heading = 'Analysing your game') {
-  const c = new Chess(game.startFen), fens = [c.fen(), ...game.moves.map(m => { c.move(toMove(m)); return c.fen(); })], lines = [];
+  const c = new Chess(game.startFen), fens = [c.fen(), ...game.moves.map(m => { c.move(toMove(m)); return c.fen(); })];
   const board = new Board({ flipped: game.side === 'b' }), bar = h('div', { className: 'meter' }, h('span'));
   const count = h('p', { className: 'muted' });
   main.replaceChildren(h('section', { className: 'analysing' }, board.el, h('div', {}, h('h1', {}, heading), h('p', { className: 'lead' }, versus(game)), bar, count,
     button('Cancel', () => go('review'), 'small'))));
-  for (const [i, fen] of fens.entries()) {
-    board.show(fen, { last: game.moves[i - 1] });
+  const progress = n => {
+    const i = Math.min(n, fens.length - 1);
+    board.show(fens[i], { last: game.moves[i - 1] });
     count.textContent = `Move ${Math.ceil(i / 2)} of ${Math.ceil(game.moves.length / 2)}`;
-    lines.push(await engine.analyse(fen, signal, 2));
-    bar.firstChild.style.width = `${(i + 1) / fens.length * 100}%`;
-  }
+    bar.firstChild.style.width = `${n / fens.length * 100}%`;
+  };
+  progress(0);
+  // Half the processor, at most six engines, so the computer stays usable.
+  const helpers = Array.from({ length: Math.min(6, Math.floor((navigator.hardwareConcurrency || 2) / 2)) - 1 }, newWorker);
+  let lines;
+  try {
+    lines = await analyseAll(fens, [engine, ...helpers.map(createEngine)].map(e => fen => e.analyse(fen, signal, 2, ' movetime 1500')), progress);
+  } finally { for (const w of helpers) w.terminate(); }
   game.analysis = coach.analyse(game, lines);
   game.analysis.best = game.analysis.best.map(pv => pv.slice(0, 8));
   for (const m of game.analysis.mistakes)
@@ -750,6 +759,95 @@ function playOut(signal, s, title, prompt, advance, top) {
     setTimeout(ready, 400);
   }
   ready();
+}
+
+// ---------- Openings ----------
+
+const lineId = (o, l) => `${o.id}/${l.name}`;
+
+function openings(signal, arg) {
+  if (arg) return openingLine(signal, arg);
+  main.append(h('div', { className: 'import-head' }, h('h1', {}, 'Openings'), h('p', { className: 'lead' }, 'Learn the first moves and the reason for each one, then play them from memory.')));
+  for (const [side, title] of [['w', 'Play as White'], ['b', 'Play as Black']])
+    main.append(h('h2', { className: 'lesson-level' }, title), h('ul', { className: 'lessons' }, OPENINGS.filter(o => o.side === side).map(o => {
+      const known = o.lines.filter(l => S.openings.includes(lineId(o, l))).length, all = known === o.lines.length;
+      const c = new Chess();
+      for (const s of steps(o, o.lines[0]).slice(0, 6)) c.move(s.san);
+      const next = o.lines.findIndex(l => !S.openings.includes(lineId(o, l)));
+      return h('li', {}, h('button', { type: 'button', className: all ? 'done' : '', onclick: () => go('openings', { o, n: Math.max(0, next) }) },
+        miniBoard(c.fen(), side === 'b'), h('span', { className: 'l-text' }, h('strong', {}, o.name), h('span', {}, o.idea),
+          h('small', {}, all ? 'All lines learned' : `${known} of ${o.lines.length} line${o.lines.length > 1 ? 's' : ''} learned`))));
+    })));
+}
+
+// First with an arrow and the reason for each move, then from memory.
+async function openingLine(signal, { o, n, memory = false }) {
+  const line = o.lines[n], list = steps(o, line), c = new Chess(), talk = coachBubble(), moves = h('ol', { className: 'sheet' });
+  const board = new Board({ flipped: o.side === 'b', onMove: guard(onMove) });
+  const tabs = h('div', { className: 'row' }, o.lines.map((l, i) => { const b = button(`${S.openings.includes(lineId(o, l)) ? '✓ ' : ''}${l.name}`, () => go('openings', { o, n: i }), 'small'); b.setAttribute('aria-pressed', i === n); return b; }));
+  const show = button('Show the move', () => { slips++; hinted = true; ask(); }, 'small'), end = h('div', { className: 'row' });
+  let slips = 0, hinted = false;
+  show.hidden = !memory;
+  arena(board, { top: h('div', { className: 'plate quiet' }, h('strong', {}, line.name), h('span', { className: 'muted small' }, memory ? 'From memory' : 'Learning')),
+    bottom: h('div', { className: 'plate quiet' }, h('span', { className: `to-move ${o.side}` }), h('span', {}, `You play ${o.side === 'w' ? 'White' : 'Black'}`)),
+    panel: [h('div', { className: 'panel-head' }, h('h1', {}, o.name)), o.lines.length > 1 ? tabs : null, talk, h('div', { className: 'sheet-wrap' }, moves), h('div', { className: 'row' }, show, button('Start over', () => go('openings', { o, n, memory }), 'small'), button('All openings', () => go('openings'), 'small')), end] });
+
+  const at = () => c.history().length, mine = () => c.turn() === o.side, uciOf = san => { const m = new Chess(c.fen()).move(san); return m.from + m.to + (m.promotion ?? ''); };
+  function play(san) {
+    const m = c.move(san);
+    board.show(c.fen(), { last: m.from + m.to });
+    playMove(m);
+    moves.replaceChildren(...moveRows(c.history()));
+    moves.parentElement.scrollTop = 1e6;
+  }
+  let said = [];
+  function ask() {
+    const { san, why } = list[at()], open = !memory || hinted, last = c.history({ verbose: true }).at(-1);
+    board.show(c.fen(), { last: last && last.from + last.to, arrows: open ? [[uciOf(san), 'hint']] : [] });
+    talk.say(said, open ? [h('p', { className: 'hint-step' }, `Play ${san}`), h('p', {}, why)] : h('p', {}, 'What do you play here?'));
+    show.hidden = open;
+    board.movable = true;
+  }
+  async function step() {
+    hinted = false;
+    if (at() === list.length) return finish();
+    if (mine()) return ask();
+    await new Promise(r => setTimeout(r, 600));
+    signal.throwIfAborted();
+    const { san, why } = list[at()];
+    play(san);
+    said = [...said, h('p', { className: 'muted' }, `${o.side === 'w' ? 'Black' : 'White'} plays ${san}. ${why}`)];
+    return step();
+  }
+  async function onMove(uci) {
+    const { san, why } = list[at()];
+    if (uci === uciOf(san)) {
+      play(san);
+      said = memory ? [h('p', { className: 'muted' }, `${san}: ${why}`)] : []; // from memory, the reason comes after the move
+      talk.say(h('p', { className: 'verdict best' }, html('span', '', badgeHtml('excellent')), san), h('p', {}, why));
+      if (memory) board.show(c.fen(), { last: uci, badge: { sq: uci.slice(2, 4), cls: 'excellent' } });
+      return step();
+    }
+    slips++; hinted = true;
+    playSignal('bad');
+    board.show(afterMove(c.fen(), uci), { last: uci, badge: { sq: uci.slice(2, 4), cls: 'miss' } });
+    talk.say(h('p', { className: 'verdict mistake' }, 'That is not the move in this line.'));
+    await new Promise(r => setTimeout(r, 900));
+    signal.throwIfAborted();
+    ask();
+  }
+  function finish() {
+    const next = o.lines.findIndex(l => !S.openings.includes(lineId(o, l)) && l !== line), learned = memory && !slips;
+    show.hidden = true;
+    if (learned && !S.openings.includes(lineId(o, line))) { S.openings.push(lineId(o, line)); keep(); }
+    playSignal(learned ? 'win' : 'good');
+    talk.say(h('p', { className: 'verdict best' }, html('span', '', badgeHtml('best')), learned ? 'You know this line.' : memory ? 'Line finished.' : 'That is the whole line.'),
+      h('p', {}, learned ? 'Every move from memory. Well done.' : memory ? `${slips} move${slips > 1 ? 's' : ''} needed help. Play it once more without help to mark it as learned.` : 'Now play it from memory, without the arrows.'));
+    end.replaceChildren(learned ? (next >= 0 ? button(`Next: ${o.lines[next].name}`, () => go('openings', { o, n: next }), 'primary') : button('Choose another opening', () => go('openings'), 'primary'))
+      : button(memory ? 'Try again' : 'Play it from memory', () => go('openings', { o, n, memory: true }), 'primary'));
+  }
+  board.show(c.fen(), {}, false);
+  return step();
 }
 
 // ---------- Backup, sound and navigation ----------

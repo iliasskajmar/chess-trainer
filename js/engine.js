@@ -35,8 +35,8 @@ export function createEngine(port) {
 
   return {
     // The best line; with multipv 2 it also carries the second best as .alt.
-    async analyse(fen, signal, multipv = 1) {
-      const { lines } = await search({ startFen: fen, go: 'depth 14', signal, options: { MultiPV: multipv } });
+    async analyse(fen, signal, multipv = 1, limit = '') {
+      const { lines } = await search({ startFen: fen, go: `depth 14${limit}`, signal, options: { MultiPV: multipv } });
       if (!lines[0]) throw new Error('The chess engine gave no answer for this position.');
       return { ...lines[0], alt: lines[1] };
     },
@@ -47,6 +47,25 @@ export function createEngine(port) {
       return pickMove(lines, opp) ?? best;
     },
   };
+}
+
+// Analyses many positions with several engines at once. `engines` lists functions fen => Promise.
+// Neighbouring positions stay on one engine, because it remembers what it just looked at.
+export async function analyseAll(fens, engines, onDone = () => {}) {
+  const lines = [], RUN = 4;
+  let next = 0, done = 0;
+  const one = async (engine, i) => { lines[i] = await engine(fens[i]); onDone(++done); };
+  await Promise.all(engines.map(async (engine, k) => {
+    try {
+      while (next < fens.length) {
+        const from = next;
+        next += RUN;
+        for (let i = from; i < Math.min(from + RUN, fens.length); i++) await one(engine, i);
+      }
+    } catch (e) { if (k === 0 || e.name === 'AbortError') throw e; } // a helper that fails leaves its work to the first engine
+  }));
+  for (let i = 0; i < fens.length; i++) if (!lines[i]) await one(engines[0], i);
+  return lines;
 }
 
 // Below Stockfish's weakest setting: mostly sensible moves, plus blunders that get likelier at lower levels.

@@ -9,7 +9,14 @@
 <link rel="preload" href="fonts/figtree.woff2" as="font" type="font/woff2" crossorigin>
 <link rel="preload" href="fonts/young-serif.woff2" as="font" type="font/woff2" crossorigin>
 <link rel="stylesheet" href="style.css">
-<script type="module" src="js/app.js"></script>
+<script type="module">
+  // Browsers keep files for ten minutes, so after an update they could mix old and new ones. Ask for changes first.
+  const files = ['style.css?latest', ...['app', 'board', 'coach', 'engine', 'importer', 'lessons', 'openings', 'sound', 'state'].map(f => `js/${f}.js`)];
+  await Promise.allSettled(files.map(f => fetch(f, { cache: 'no-cache', signal: AbortSignal.timeout(4000) }).then(r => r.arrayBuffer())));
+  // Added, not swapped, so the page keeps its look if this one cannot load.
+  document.head.append(Object.assign(document.createElement('link'), { rel: 'stylesheet', href: 'style.css?latest' }));
+  import('./js/app.js');
+</script>
 </head>
 <body>
 <svg width="0" height="0" style="position:absolute" aria-hidden="true">
@@ -31,6 +38,7 @@
     <button type="button" data-screen="review">Review</button>
     <button type="button" data-screen="puzzles">Puzzles</button>
     <button type="button" data-screen="lessons">Lessons</button>
+    <button type="button" data-screen="openings">Openings</button>
     <button type="button" data-screen="import">Import</button>
   </nav>
   <button type="button" id="mute" class="icon-btn" aria-pressed="false"></button>

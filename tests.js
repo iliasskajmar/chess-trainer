@@ -2,7 +2,8 @@
 import { Chess } from './vendor/chess.js';
 import * as C from './js/coach.js';
 import { splitPgn, parseGame, parseMany, fetchGames } from './js/importer.js';
-import { pickMove } from './js/engine.js';
+import { analyseAll, pickMove } from './js/engine.js';
+import { OPENINGS, steps } from './js/openings.js';
 import { cleanState } from './js/state.js';
 
 const results = [];
@@ -122,6 +123,25 @@ await test('damaged saves keep the good parts', () => {
   eq([s.level, s.games.length, s.puzzles.length, s.current], [null, 1, 1, null]);
   eq(cleanState(null).games, []);
   eq(cleanState({ games: 5, puzzles: 'a', lessons: 3 }).puzzles, []);
+});
+await test('every opening line is legal, explained and ends on your move', () => {
+  const ids = OPENINGS.flatMap(o => o.lines.map(l => `${o.id}/${l.name}`));
+  eq(new Set(ids).size, ids.length);
+  for (const o of OPENINGS) for (const l of o.lines) {
+    const c = new Chess(), list = steps(o, l);
+    list.forEach((s, i) => {
+      if (c.turn() === o.side && !s.why) throw new Error(`${o.id}/${l.name}: no reason for ${s.san}`);
+      if (c.move(s.san).san !== s.san) throw new Error(`${o.id}/${l.name}: write ${s.san} in full`);
+      if (i === list.length - 1) eq([l.name, c.turn() === o.side], [l.name, false]);
+    });
+  }
+});
+await test('several engines share a review, and a broken helper loses nothing', async () => {
+  const fens = [...'abcdefghijk'], seen = [], ok = async f => f.toUpperCase();
+  eq((await analyseAll(fens, [ok, ok, ok], n => seen.push(n))).join(''), 'ABCDEFGHIJK');
+  eq(seen.at(-1), 11);
+  eq((await analyseAll(fens, [ok, async () => { throw new Error('no memory'); }])).join(''), 'ABCDEFGHIJK');
+  await throws(() => analyseAll(fens, [async () => { throw new Error('dead'); }]), /dead/);
 });
 await test('analysis only records your own mistakes', () => {
   const g = { startFen: new Chess().fen(), side: 'b', moves: ['f2f3', 'e7e5', 'g2g4'] };
