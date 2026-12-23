@@ -12,7 +12,7 @@ Free, with nothing to install and no account. It works on computers and phones.
 
 - **Play** against a bot that matches your level. It can warn you before a serious mistake.
 - **Review** your game move by move, from brilliant to blunder, with a short explanation of what went wrong.
-- **Solve puzzles** at your level: 3,000 from Lichess, plus the ones you get wrong and your own mistakes.
+- **Solve puzzles** at your level: 3,000, plus the ones you get wrong and your own mistakes.
 - **Learn** with short lessons: safe captures, basic checkmates, forks and pins, and key endgames.
 - **Openings**: 12 openings and 29 lines, with the reason for each move, then from memory.
 - **Import** your games from Chess.com, Lichess or a PGN file.
