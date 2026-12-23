@@ -12,6 +12,7 @@ Free, with nothing to install and no account. It works on computers and phones.
 
 - **Play** against a bot that matches your level. It can warn you before a serious mistake.
 - **Review** your game move by move, from brilliant to blunder, with a short explanation of what went wrong.
+- **Plan** by drawing on the board: right-click and drag for an arrow, right-click a square to highlight it, left-click to clear.
 - **Solve puzzles** made from your own mistakes.
 - **Learn** with short lessons: safe captures, basic checkmates, forks and pins, and key endgames.
 - **Import** your games from Chess.com, Lichess or a PGN file.

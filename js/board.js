@@ -31,7 +31,15 @@ export class Board {
     this.layer.className = 'layer';
     this.over = document.createElement('div');
     this.over.className = 'over';
-    this.grid.addEventListener('pointerdown', e => this.#down(e));
+    this.ink = document.createElement('div');
+    this.ink.className = 'over';
+    this.drawn = new Set(); // the player's own marks: 'e2e4' is an arrow, 'e4e4' a highlighted square
+    this.grid.addEventListener('contextmenu', e => e.preventDefault());
+    this.grid.addEventListener('pointerdown', e => {
+      if (e.button === 2) return this.#draw(e);
+      if (!e.button && this.drawn.size) { this.drawn.clear(); this.#ink(); }
+      this.#down(e);
+    });
     this.grid.addEventListener('click', e => { if (e.detail === 0) this.#tap(e.target.closest('[data-sq]')?.dataset.sq); });
     this.grid.addEventListener('keydown', e => this.#key(e));
     this.#squares();
@@ -53,7 +61,8 @@ export class Board {
       b.className = `sq ${(x + y) % 2 ? 'dark' : 'light'}`;
       b.innerHTML = (x === 0 ? `<i class="rank">${r}</i>` : '') + (y === 7 ? `<i class="file">${f}</i>` : '');
       return b;
-    })), this.layer, this.over);
+    })), this.layer, this.over, this.ink);
+    this.#ink();
     for (const [sq, el] of this.pieces) this.#place(el, sq);
   }
 
@@ -64,6 +73,7 @@ export class Board {
 
   // Draws a position. Pieces that moved slide; captured ones fade; new ones appear.
   show(fen, opts = {}, animate = true) {
+    if (fen !== this.chess.fen() && this.drawn.size) { this.drawn.clear(); this.#ink(); }
     this.chess = new Chess(fen); this.opts = opts; this.selected = null;
     const want = new Map(this.chess.board().flat().filter(Boolean).map(p => [p.square, p.color + p.type]));
     const old = this.pieces, next = new Map(), spare = [];
@@ -131,8 +141,40 @@ export class Board {
   #arrow(uci, kind) {
     const at = sq => this.#xy(sq).map(v => v + 0.5);
     const [x1, y1] = at(uci.slice(0, 2)), [x2, y2] = at(uci.slice(2, 4)), len = Math.hypot(x2 - x1, y2 - y1);
+    // Your own knight arrows turn a corner, long side first.
+    if (kind === 'mine' && Math.abs((x2 - x1) * (y2 - y1)) === 2) {
+      const tall = Math.abs(y2 - y1) === 2, cx = tall ? x1 : x2, cy = tall ? y2 : y1, dx = Math.sign(x2 - x1), dy = Math.sign(y2 - y1);
+      const [hx, hy] = tall ? [dx, 0] : [0, dy], bx = x2 - hx * 0.42, by = y2 - hy * 0.42;
+      return `<g class="${kind}"><path d="M${tall ? x1 : x1 + dx * 0.25} ${tall ? y1 + dy * 0.25 : y1}L${cx} ${cy}L${bx} ${by}"/>${this.#head(x2, y2, hx, hy)}</g>`;
+    }
     const ux = (x2 - x1) / len, uy = (y2 - y1) / len, bx = x2 - ux * 0.42, by = y2 - uy * 0.42, sx = x1 + ux * 0.25, sy = y1 + uy * 0.25;
-    return `<g class="${kind}"><path d="M${sx} ${sy}L${bx} ${by}"/><polygon points="${x2 - ux * 0.08},${y2 - uy * 0.08} ${bx - uy * 0.24},${by + ux * 0.24} ${bx + uy * 0.24},${by - ux * 0.24}"/></g>`;
+    return `<g class="${kind}"><path d="M${sx} ${sy}L${bx} ${by}"/>${this.#head(x2, y2, ux, uy)}</g>`;
+  }
+
+  #head(x, y, ux, uy) {
+    const bx = x - ux * 0.42, by = y - uy * 0.42;
+    return `<polygon points="${x - ux * 0.08},${y - uy * 0.08} ${bx - uy * 0.24},${by + ux * 0.24} ${bx + uy * 0.24},${by - ux * 0.24}"/>`;
+  }
+
+  // Right-click marks for planning. `draft` is the arrow still being dragged.
+  #ink(draft) {
+    const arrows = [...this.drawn, draft].filter(m => m && m.slice(0, 2) !== m.slice(2));
+    this.ink.innerHTML = arrows.length ? `<svg class="arrows" viewBox="0 0 8 8" aria-hidden="true">${arrows.map(m => this.#arrow(m, 'mine')).join('')}</svg>` : '';
+    for (const b of this.grid.querySelectorAll('.sq')) b.classList.toggle('marked', this.drawn.has(b.dataset.sq.repeat(2)));
+  }
+
+  #draw(e) {
+    const from = e.target.closest('[data-sq]')?.dataset.sq;
+    if (!from) return;
+    const at = ev => document.elementsFromPoint(ev.clientX, ev.clientY).find(el => el.dataset?.sq && this.grid.contains(el))?.dataset.sq;
+    const move = ev => { const to = at(ev); this.#ink(to && from + to); };
+    const end = ev => {
+      for (const [n, f] of [['pointermove', move], ['pointerup', end], ['pointercancel', end]]) removeEventListener(n, f);
+      const to = ev.type === 'pointerup' && at(ev);
+      if (to && !this.drawn.delete(from + to)) this.drawn.add(from + to); // drawing the same mark again removes it
+      this.#ink();
+    };
+    for (const [n, f] of [['pointermove', move], ['pointerup', end], ['pointercancel', end]]) addEventListener(n, f);
   }
 
   async #tap(sq) {
