@@ -1,0 +1,51 @@
+// Saved data: checked on the way in, because it can come from an old version or a backup file.
+import { Chess, validateFen } from '../vendor/chess.js';
+import { toMove } from './coach.js';
+
+const KEY = 'chess-trainer';
+const str = v => typeof v === 'string' ? v : '';
+const num = v => Number.isFinite(v) ? v : null;
+const arr = v => Array.isArray(v) ? v : [];
+const side = v => v === 'w' || v === 'b' ? v : null;
+
+function playable(g) {
+  try {
+    const c = new Chess(g.startFen);
+    for (const m of g.moves) c.move(toMove(m));
+    return true;
+  } catch { return false; }
+}
+
+function goodAnalysis(a, g) {
+  const ok = a?.v === 2 && arr(a.evals).length === g.moves.length + 1 && a.evals.every(Number.isFinite) && arr(a.moves).length === g.moves.length &&
+    a.moves.every(m => m && typeof m.cls === 'string' && typeof m.text === 'string') && arr(a.scores).length === a.evals.length && Array.isArray(a.mistakes) &&
+    a.mistakes.every(m => m && validateFen(str(m.fen)).ok && Number.isInteger(m.ply) && typeof m.text === 'string' && typeof m.best === 'string');
+  return ok ? a : null;
+}
+
+export function cleanState(raw) {
+  const s = raw && typeof raw === 'object' ? raw : {}, c = s.current;
+  return {
+    level: num(s.level), coach: s.coach !== false, solved: num(s.solved) ?? 0, streak: num(s.streak) ?? 0,
+    history: arr(s.history).filter(x => x && num(x.t) !== null && num(x.level) !== null).slice(-50),
+    lessons: arr(s.lessons).filter(x => typeof x === 'string'),
+    games: arr(s.games).filter(g => g && str(g.id) && Array.isArray(g.moves) && playable(g)).map(g => ({
+      id: g.id, white: str(g.white), black: str(g.black), whiteElo: num(g.whiteElo), blackElo: num(g.blackElo),
+      result: str(g.result), date: str(g.date), speed: str(g.speed), opening: str(g.opening), side: side(g.side),
+      url: /^https:\/\//.test(str(g.url)) ? g.url : null, startFen: g.startFen, moves: g.moves, analysis: goodAnalysis(g.analysis, g),
+    })),
+    puzzles: arr(s.puzzles).filter(p => p && validateFen(str(p.fen)).ok && Number.isInteger(p.stage) && p.stage >= 0 && num(p.due) !== null)
+      .map(p => ({ fen: p.fen, type: str(p.type), stage: p.stage, due: p.due, done: p.done === true })),
+    current: c && Array.isArray(c.moves) && side(c.side) && num(c.opp) && playable(c)
+      ? { startFen: c.startFen, moves: c.moves, side: c.side, opp: c.opp, assisted: c.assisted === true } : null,
+  };
+}
+
+export function load() {
+  const text = localStorage.getItem(KEY);
+  if (!text) return cleanState(null);
+  try { return cleanState(JSON.parse(text)); }
+  catch { localStorage.setItem(KEY + '-damaged', text); return cleanState(null); }
+}
+
+export const save = s => localStorage.setItem(KEY, JSON.stringify(s));

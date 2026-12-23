@@ -1,0 +1,780 @@
+import { Chess, DEFAULT_POSITION } from '../vendor/chess.js';
+import { Board, badgeHtml, pieceSvg } from './board.js';
+import * as coach from './coach.js';
+import { createEngine } from './engine.js';
+import { fetchGames, parseMany } from './importer.js';
+import { LESSONS, STARTERS } from './lessons.js';
+import { isMuted, playMove, playSignal, setMuted } from './sound.js';
+import { cleanState, load, save } from './state.js';
+
+const { toMove, winPct } = coach;
+const engine = createEngine(new Worker('vendor/stockfish-19-lite-single.js'));
+const main = document.querySelector('main'), toastEl = document.querySelector('#toast');
+let S = load(), leave = new AbortController();
+
+function h(tag, props = {}, ...children) {
+  const el = Object.assign(document.createElement(tag), props);
+  el.append(...children.flat(Infinity).filter(c => c !== null && c !== undefined && c !== false));
+  return el;
+}
+const html = (tag, className, markup) => { const el = h(tag, { className }); el.innerHTML = markup; return el; };
+const button = (text, onclick, className = '') => h('button', { type: 'button', textContent: text, onclick, className });
+
+let toastTimer;
+function toast(text, kind = '') {
+  toastEl.textContent = text;
+  toastEl.className = text ? `show ${kind}` : '';
+  clearTimeout(toastTimer);
+  if (text) toastTimer = setTimeout(() => { toastEl.className = ''; }, Math.max(4000, text.length * 70));
+}
+
+function keep() {
+  try { save(S); } catch { toast('Your browser storage is full, so this was not saved. Download a backup, then delete old games.', 'bad'); }
+}
+
+// Leaving a screen cancels its engine work; errors on a live screen are shown, never swallowed.
+const guard = fn => async (...args) => {
+  try { await fn(...args); } catch (e) { if (e.name !== 'AbortError') { console.error(e); toast(e.message, 'bad'); } }
+};
+
+const SCREENS = { home, play, import: importScreen, review, puzzles, lessons };
+function go(name, arg) {
+  leave.abort();
+  leave = new AbortController();
+  toast('');
+  for (const b of document.querySelectorAll('nav button')) b.toggleAttribute('aria-current', b.dataset.screen === name);
+  main.replaceChildren();
+  main.className = `screen-${name}`;
+  guard(SCREENS[name])(leave.signal, arg);
+  scrollTo(0, 0);
+}
+
+const afterMove = (fen, uci) => { const c = new Chess(fen); c.move(toMove(uci)); return c.fen(); };
+const moveNo = fen => +fen.split(' ')[5];
+let lastId = 0;
+const newId = () => String(lastId = Math.max(Date.now(), lastId + 1));
+
+const BANDS = [[600, 'New player'], [1000, 'Beginner'], [1400, 'Improving'], [1800, 'Club player'], [2200, 'Strong club player'], [2500, 'Expert'], [Infinity, 'Master']];
+const band = n => BANDS.find(([max]) => n < max)[1];
+const VERDICT = { brilliant: 'is brilliant', great: 'is a great move', best: 'is the best move', excellent: 'is excellent', good: 'is good', inaccuracy: 'is an inaccuracy', mistake: 'is a mistake', miss: 'is a miss', blunder: 'is a blunder' };
+const LABEL = { brilliant: 'Brilliant', great: 'Great', best: 'Best', excellent: 'Excellent', good: 'Good', inaccuracy: 'Inaccuracy', mistake: 'Mistake', miss: 'Miss', blunder: 'Blunder' };
+
+// ---------- Shared pieces of interface ----------
+
+const ICON = {
+  hint: '<path d="M12 3a6 6 0 0 0-3.500 10.900V16h7v-2.100A6 6 0 0 0 12 3zM9.500 19h5M10.500 21.500h3"/>',
+  back: '<path d="M9 7 4 12l5 5M4 12h11a5 5 0 0 1 0 10h-2"/>',
+  flip: '<path d="M7 4v16M7 4 4 7M7 4l3 3M17 20V4M17 20l-3-3M17 20l3-3"/>',
+  flag: '<path d="M5 21V4M5 4h11l-2 4 2 4H5"/>',
+  first: '<path d="M6 5v14M18 6l-8 6 8 6z"/>', prev: '<path d="M16 6l-8 6 8 6z"/>', next: '<path d="M8 6l8 6-8 6z"/>', last: '<path d="M18 5v14M6 6l8 6-8 6z"/>',
+  play: '<path d="M8 5v14l11-7z"/>', sound: '<path d="M4 9v6h4l5 4V5L8 9zM16 8.500a5 5 0 0 1 0 7M18.500 6a8.500 8.500 0 0 1 0 12"/>',
+  mute: '<path d="M4 9v6h4l5 4V5L8 9zM16 9l5 6M21 9l-5 6"/>', retry: '<path d="M4 12a8 8 0 1 0 2.500-5.800M4 4v4h4"/>', bulb: '<path d="M12 3a6 6 0 0 0-3.500 10.900V16h7v-2.100A6 6 0 0 0 12 3zM9.500 19h5"/>',
+};
+const icon = name => `<svg class="ico" viewBox="0 0 24 24" aria-hidden="true">${ICON[name]}</svg>`;
+function iconButton(name, label, onclick, className = '') {
+  const b = h('button', { type: 'button', className: `icon-btn ${className}`, onclick, title: label });
+  b.innerHTML = `${icon(name)}<span>${label}</span>`;
+  return b;
+}
+
+function miniBoard(fen, flipped = false) {
+  const c = new Chess(fen), rows = c.board();
+  const cells = (flipped ? rows.flat().reverse() : rows.flat()).map((p, i) => {
+    const x = i % 8, y = Math.floor(i / 8);
+    return `<span class="${(x + y) % 2 ? 'dark' : 'light'}">${p ? pieceSvg(p.type, p.color) : ''}</span>`;
+  });
+  const el = html('div', 'mini', cells.join(''));
+  el.setAttribute('aria-hidden', 'true');
+  return el;
+}
+
+const START = { p: 8, n: 2, b: 2, r: 2, q: 1 }, VALUE = { p: 1, n: 3, b: 3, r: 5, q: 9 };
+// Pieces each side has taken, and who is ahead in material.
+function material(fen) {
+  const c = new Chess(fen), have = { w: {}, b: {} };
+  for (const p of c.board().flat()) if (p) have[p.color][p.type] = (have[p.color][p.type] ?? 0) + 1;
+  const taken = { w: [], b: [] }, score = { w: 0, b: 0 };
+  for (const color of ['w', 'b']) for (const t of 'qrbnp') {
+    score[color] += (have[color][t] ?? 0) * VALUE[t];
+    const lost = Math.max(0, START[t] - (have[color][t] ?? 0));
+    for (let i = 0; i < lost; i++) taken[color === 'w' ? 'b' : 'w'].push(t + (color));
+  }
+  return { taken, lead: { w: score.w - score.b, b: score.b - score.w } };
+}
+
+// The name strip above and below the board.
+function plate(name, detail, avatar) {
+  const el = h('div', { className: 'plate' }, html('div', 'avatar', avatar), h('div', { className: 'who' }, h('strong', {}, name), h('small', {}, detail)), h('div', { className: 'taken' }));
+  el.update = (taken, lead) => {
+    el.querySelector('.taken').innerHTML = taken.map(k => pieceSvg(k[0], k[1])).join('') + (lead > 0 ? `<b>+${lead}</b>` : '');
+  };
+  return el;
+}
+const botAvatar = () => pieceSvg('n', 'b');
+const initial = name => (name.trim()[0] ?? '?').toUpperCase();
+
+function arena(board, { top, bottom, bar, panel }) {
+  const wrap = h('div', { className: 'arena' },
+    h('div', { className: 'stage' }, top, h('div', { className: 'board-row' }, bar, board.el), bottom),
+    h('aside', { className: 'panel' }, panel));
+  main.replaceChildren(wrap);
+  return wrap;
+}
+
+function coachBubble() {
+  const el = h('div', { className: 'coach', role: 'status' });
+  el.say = (...content) => { el.replaceChildren(html('div', 'coach-face', pieceSvg('n', 'w')), h('div', { className: 'bubble' }, content)); };
+  return el;
+}
+
+// ---------- Home ----------
+
+function home() {
+  if (S.level === null) return welcome();
+  const now = Date.now(), due = S.puzzles.filter(p => !p.done && p.due <= now).length;
+  const unreviewed = S.games.filter(g => !g.analysis && g.side), last = S.games[0], weak = coach.commonest(S.games.filter(g => g.analysis))[0];
+  const hour = new Date().getHours(), greet = hour < 5 ? 'Late game tonight' : hour < 12 ? 'Good morning' : hour < 18 ? 'Good afternoon' : 'Good evening';
+  const next = S.current ? ['Your game is waiting. Pick up where you left off.', 'Continue game', () => go('play')]
+    : due ? [`${due} puzzle${due > 1 ? 's' : ''} from your own games ${due > 1 ? 'are' : 'is'} ready.`, 'Solve puzzles', () => go('puzzles')]
+    : unreviewed.length ? [`${unreviewed.length} game${unreviewed.length > 1 ? 's have' : ' has'} not been reviewed yet.`, 'Review now', () => go('review', unreviewed[0].id)]
+    : ['Play a game, then review it to see what to work on.', 'Play a game', () => go('play')];
+
+  // The hero is the board itself: the game in progress, else the last game, else the opening position.
+  const heroFen = S.current ? finalFen(S.current) : last ? finalFen(last) : DEFAULT_POSITION;
+  const caption = S.current ? `Your game against Club bot ${S.current.opp}, move ${moveNo(heroFen)}`
+    : last ? `${resultWord(last)} against ${opponent(last)}` : 'Starting position';
+  const hero = h('section', { className: 'table' },
+    h('div', { className: 'table-copy' }, h('h1', {}, greet), h('p', { className: 'lead' }, next[0]),
+      h('div', { className: 'row' }, button(next[1], next[2], 'primary'), !S.current && next[1] !== 'Play a game' && button('Play a game', () => go('play')))),
+    h('figure', { className: 'table-board' }, h('div', { className: 'board-frame' }, miniBoard(heroFen, (S.current?.side ?? last?.side) === 'b')), h('figcaption', {}, caption)));
+
+  const hist = [...S.history.map(x => x.level), S.level].slice(-20);
+  const min = Math.min(...hist) - 20, max = Math.max(...hist) + 20;
+  const pts = hist.map((v, i) => `${(i / Math.max(1, hist.length - 1) * 200).toFixed(1)},${(56 - (v - min) / (max - min) * 52).toFixed(1)}`).join(' ');
+  const played = S.games.filter(g => g.white === 'You' || g.black === 'You').length;
+  const wins = S.games.filter(g => g.white === 'You' && g.result === '1-0' || g.black === 'You' && g.result === '0-1').length;
+  const levelRow = h('section', { className: 'entry level' }, h('h2', {}, 'Your level'),
+    h('div', { className: 'level-line' }, h('p', { className: 'big' }, String(S.level)), h('p', { className: 'band' }, band(S.level))),
+    hist.length > 1 ? html('div', 'spark', `<svg viewBox="0 0 200 58" preserveAspectRatio="none" role="img" aria-label="Level over your last ${hist.length - 1} games"><polyline points="${pts}"/></svg>`) : h('p', { className: 'muted small' }, 'Finish a game without help to see your level move.'),
+    h('p', { className: 'small muted' }, [played ? `${played} game${played > 1 ? 's' : ''} played here, ${wins} won. ` : '', 'This is the app\'s estimate, not an official rating.'].join('')));
+
+  const entry = (cls, title, body, action) => h('section', { className: `entry ${cls}` }, h('div', {}, h('h2', {}, title), body), action);
+
+  const lastRow = last
+    ? entry('last-game', 'Last game', [h('p', {}, h('strong', {}, resultWord(last)), ` against ${opponent(last)}`), h('p', { className: 'small muted' }, gameDetail(last)),
+      last.analysis?.accuracy[last.side] != null ? h('p', {}, h('span', { className: 'acc' }, `${last.analysis.accuracy[last.side]}%`), ' accuracy') : null],
+      button(last.analysis ? 'Open review' : 'Review it', () => go('review', last.id), 'small'))
+    : entry('last-game', 'Last game', h('p', { className: 'muted' }, 'No games yet. Play one, or import your games from another site.'), button('Import games', () => go('import'), 'small'));
+
+  const mastered = S.puzzles.filter(p => p.done).length;
+  const puzzleRow = entry('puzzles-tile', 'Puzzles', [h('p', {}, h('span', { className: 'acc' }, String(due)), ' ready now'),
+    h('p', { className: 'small muted' }, `${S.solved} solved, ${mastered} mastered${S.streak > 1 ? `, streak of ${S.streak}` : ''}`)],
+    button(due ? 'Start' : 'Practise anyway', () => go('puzzles'), 'small'));
+
+  const focusRow = weak
+    ? entry('focus', 'What to work on', [h('p', { className: 'focus-name' }, coach.LABEL[weak[0]] ?? weak[0]), h('p', { className: 'small muted' }, `Your most common mistake: ${weak[1]} time${weak[1] > 1 ? 's' : ''} in reviewed games.`)], button('Practise it', () => go('puzzles'), 'small'))
+    : entry('focus', 'What to work on', h('p', { className: 'muted small' }, 'Review a few games and this shows the mistake that costs you most.'));
+
+  const nextLesson = LESSONS.find(l => !S.lessons.includes(l.id));
+  const lessonRow = entry('lesson-tile', 'Lessons', h('div', { className: 'lesson-line' }, html('div', 'ring', ring(S.lessons.length / LESSONS.length, `${S.lessons.length}/${LESSONS.length}`)),
+    nextLesson ? h('div', {}, h('p', {}, h('strong', {}, nextLesson.title)), h('p', { className: 'small muted' }, nextLesson.level)) : h('p', { className: 'muted' }, 'All lessons done.')),
+    nextLesson && button('Start lesson', () => go('lessons', { l: nextLesson, step: 0 }), 'small'));
+
+  main.append(h('div', { className: 'home' }, hero, h('div', { className: 'ledger' }, levelRow, puzzleRow, focusRow, lastRow, lessonRow)));
+}
+
+function ring(fraction, label) {
+  const r = 26, c = 2 * Math.PI * r;
+  return `<svg viewBox="0 0 64 64" aria-hidden="true"><circle cx="32" cy="32" r="${r}" class="track"/><circle cx="32" cy="32" r="${r}" class="fill" stroke-dasharray="${c * fraction} ${c}"/></svg><span>${label}</span>`;
+}
+
+function welcome() {
+  // The piece grows with the player: pawn, knight, rook, queen.
+  const options = [['New to chess', 400, 'I know how the pieces move.', 'p'], ['Beginner', 800, 'I play sometimes and lose pieces often.', 'n'], ['Improving', 1300, 'I know basic tactics and openings.', 'r'], ['Advanced', 1800, 'I play in clubs or online often.', 'q']];
+  main.append(h('section', { className: 'welcome' },
+    h('div', { className: 'welcome-copy' }, h('h1', {}, 'Welcome to the club'),
+      h('p', { className: 'lead' }, 'How well do you play? This sets your first opponent, and your level adjusts after every game.'),
+      h('div', { className: 'choices' }, options.map(([name, level, text, piece]) => h('button', { type: 'button', className: 'choice', onclick: () => {
+        S.level = level; S.coach = level < 1800; S.history = [{ t: Date.now(), level }]; keep(); go('home');
+      } }, html('span', 'choice-piece', pieceSvg(piece, 'w')), h('strong', {}, name), h('span', {}, text))))),
+    h('figure', { className: 'table-board' }, h('div', { className: 'board-frame' }, miniBoard(DEFAULT_POSITION)))));
+}
+
+// ---------- Play ----------
+
+function play(signal) {
+  if (S.level === null) return welcome();
+  return S.current ? playGame(signal) : setup();
+}
+
+function setup() {
+  const out = h('output', {}), range = h('input', { type: 'range', name: 'opp', min: 400, max: 2800, step: 50, value: Math.round(S.level / 50) * 50 });
+  const label = () => { out.textContent = `${range.value} · ${band(+range.value)}`; };
+  range.oninput = label; label();
+  const sides = [['w', 'White'], ['r', 'Random'], ['b', 'Black']].map(([v, t], i) => h('label', { className: 'side-pick' },
+    h('input', { type: 'radio', name: 'side', value: v, defaultChecked: i === 0 }),
+    html('span', 'side-art', v === 'r' ? pieceSvg('k', 'w') + pieceSvg('k', 'b') : pieceSvg('k', v)), h('span', {}, t)));
+  const form = h('form', { className: 'setup tile' }, h('h1', {}, 'New game'),
+    h('fieldset', {}, h('legend', {}, 'Play as'), h('div', { className: 'sides' }, sides)),
+    h('label', { className: 'field' }, h('span', {}, 'Opponent strength'), range, out),
+    h('button', { type: 'button', className: 'link', onclick: () => { range.value = Math.round(S.level / 50) * 50; label(); } }, `Match my level (${S.level})`),
+    h('label', { className: 'switch' }, h('input', { type: 'checkbox', name: 'coach', defaultChecked: S.coach, role: 'switch' }), h('span', {}, 'Warn me before a serious mistake')),
+    h('button', { className: 'primary wide' }, 'Start game'));
+  form.onsubmit = e => {
+    e.preventDefault();
+    const d = new FormData(form), pick = d.get('side');
+    S.coach = d.has('coach');
+    S.current = { startFen: DEFAULT_POSITION, moves: [], side: pick === 'r' ? (Math.random() < 0.5 ? 'w' : 'b') : pick, opp: +d.get('opp'), assisted: false };
+    keep(); go('play');
+  };
+  main.append(form);
+}
+
+async function playGame(signal) {
+  const cur = S.current, chess = new Chess(cur.startFen);
+  for (const m of cur.moves) chess.move(toMove(m));
+  const board = new Board({ flipped: cur.side === 'b', onMove: guard(onMove) });
+  const them = plate(`Club bot ${cur.opp}`, band(cur.opp), botAvatar()), me = plate('You', `${S.level} · ${band(S.level)}`, 'Y');
+  const talk = coachBubble(), moves = h('ol', { className: 'sheet' });
+  const hint = iconButton('hint', 'Hint', guard(showHint)), back = iconButton('back', 'Take back', takeBack), resign = iconButton('flag', 'Resign', askResign);
+  const flip = iconButton('flip', 'Flip', () => { board.flip(); swap(); });
+  const stage = arena(board, { top: them, bottom: me, panel: [talk, h('div', { className: 'sheet-wrap' }, moves), h('div', { className: 'actions' }, hint, back, flip, resign)] }).querySelector('.stage');
+  const swap = () => { const [a, b] = board.flipped === (cur.side === 'b') ? [them, me] : [me, them]; stage.prepend(a); stage.append(b); };
+  let before = null, hintStep = 0, hintList = null;
+
+  function draw(m) {
+    board.show(chess.fen(), { last: cur.moves.at(-1) });
+    if (m) playMove(m);
+    const { taken, lead } = material(chess.fen()), opp = cur.side === 'w' ? 'b' : 'w';
+    me.update(taken[cur.side], lead[cur.side]); them.update(taken[opp], lead[opp]);
+    moves.replaceChildren(...moveRows(chess.history(), cur.startFen.split(' ')[1] === 'b', undefined, moveNo(cur.startFen)));
+    moves.parentElement.scrollTop = 1e6;
+  }
+  function push(uci) { const m = chess.move(toMove(uci)); cur.moves.push(uci); keep(); draw(m); }
+  const mine = () => chess.turn() === cur.side;
+
+  async function turn() {
+    if (chess.isGameOver()) return finish();
+    const yours = mine();
+    hint.disabled = !yours; back.disabled = !yours || cur.moves.length < 2;
+    hintStep = 0; hintList = null; before = null;
+    if (yours) {
+      if (!talk.dataset.keep) talk.say(h('p', {}, chess.isCheck() ? 'Your move. You are in check.' : cur.moves.length ? 'Your move.' : 'Your move. Good luck.'));
+      delete talk.dataset.keep;
+      board.movable = true;
+      if (S.coach) { before = engine.analyse(chess.fen(), signal); before.catch(() => {}); }
+      return;
+    }
+    talk.say(h('p', { className: 'thinking' }, 'Thinking', h('span', { className: 'dots' })));
+    const [reply] = await Promise.all([engine.opponentMove({ ...cur, signal }), new Promise(r => setTimeout(r, 350))]);
+    push(reply);
+    return turn();
+  }
+
+  async function onMove(uci) {
+    const fen = chess.fen(), thinking = before;
+    hint.disabled = back.disabled = true;
+    push(uci);
+    if (thinking && !chess.isGameOver()) {
+      const j = coach.judge(fen, uci, await thinking, await engine.analyse(chess.fen(), signal));
+      if (j.grade === 'blunder') {
+        playSignal('warn');
+        board.show(chess.fen(), { last: uci, badge: { sq: uci.slice(2, 4), cls: 'blunder' } });
+        // The warning names the problem; the better move stays hidden until the player asks or the review.
+        const hidden = ['other', 'missedCapture', 'fork', 'pin'].includes(j.type) && /^(You|Better)/.test(j.text);
+        talk.say(h('p', { className: 'warn' }, 'Wait, that is a serious mistake.'), h('p', {}, hidden ? 'There was something much stronger here.' : j.text.replace(/ Better was .*$/, '')),
+          h('div', { className: 'row' }, button('Take it back', () => { undo(1); cur.assisted = true; keep(); draw(); guard(turn)(); }, 'primary small'),
+            button('Keep it', () => guard(turn)(), 'small')));
+        return;
+      }
+    }
+    return turn();
+  }
+
+  function undo(n) { for (let i = 0; i < n; i++) { chess.undo(); cur.moves.pop(); } }
+  function takeBack() { undo(2); cur.assisted = true; keep(); draw(); guard(turn)(); }
+
+  async function showHint() {
+    if (!hintList) {
+      talk.say(h('p', { className: 'thinking' }, 'Looking', h('span', { className: 'dots' })));
+      const fen = chess.fen(), line = await (before ?? engine.analyse(fen, signal));
+      if (chess.fen() !== fen) return;
+      hintList = coach.hints(fen, line); hintList.best = line.pv[0];
+      cur.assisted = true; keep();
+    }
+    talk.say(h('p', { className: 'hint-step' }, `Hint ${hintStep + 1} of 3`), h('p', {}, hintList[hintStep]));
+    if (hintStep === 2) { board.show(chess.fen(), { last: cur.moves.at(-1), arrows: [[hintList.best, 'hint']] }); hint.disabled = true; }
+    hintStep = Math.min(2, hintStep + 1);
+  }
+
+  function askResign() {
+    talk.say(h('p', {}, 'Resign this game?'), h('div', { className: 'row' },
+      button('Resign', () => { leave.abort(); finish(cur.side === 'w' ? '0-1' : '1-0'); }, 'danger small'), button('Keep playing', () => { talk.say(h('p', {}, 'Your move.')); }, 'small')));
+  }
+
+  function finish(result) {
+    result ??= chess.isCheckmate() ? (chess.turn() === 'w' ? '0-1' : '1-0') : '1/2-1/2';
+    const score = result === '1/2-1/2' ? 0.5 : (result === '1-0') === (cur.side === 'w') ? 1 : 0;
+    const names = { w: 'You', b: `Club bot ${cur.opp}` };
+    const game = { id: newId(), white: cur.side === 'w' ? names.w : names.b, black: cur.side === 'w' ? names.b : names.w, whiteElo: cur.side === 'w' ? null : cur.opp, blackElo: cur.side === 'b' ? null : cur.opp,
+      result, date: new Date().toISOString().slice(0, 10), speed: '', opening: '', url: null, side: cur.side, startFen: cur.startFen, moves: cur.moves, analysis: null };
+    const old = S.level;
+    if (!cur.assisted && cur.moves.length) { S.level = coach.newLevel(S.level, cur.opp, score); S.history.push({ t: Date.now(), level: S.level }); }
+    if (cur.moves.length) S.games.unshift(game);
+    S.current = null; keep();
+    board.movable = false;
+    for (const b of [hint, back, resign]) b.disabled = true;
+    playSignal(score === 1 ? 'win' : 'end');
+    const how = !chess.isGameOver() ? 'You resigned.' : chess.isCheckmate() ? 'Checkmate.' : chess.isStalemate() ? 'Stalemate.' : chess.isThreefoldRepetition() ? 'The same position came up three times.' : chess.isInsufficientMaterial() ? 'Neither side has enough pieces left to checkmate.' : chess.isDrawByFiftyMoves() ? 'Fifty moves passed without a capture or pawn move.' : '';
+    const diff = S.level - old;
+    const d = h('dialog', { className: `result ${['lost', 'drawn', 'won'][score * 2]}` }, h('form', { method: 'dialog' },
+      h('p', { className: 'result-title' }, ['You lost', 'Draw', 'You won'][score * 2]), h('p', { className: 'muted' }, how),
+      cur.assisted ? h('p', {}, 'You had help this game, so your level stays the same.')
+        : h('p', { className: 'level-change' }, h('span', {}, String(old)), html('span', 'arrow', '&rarr;'), h('strong', {}, String(S.level)), h('em', { className: diff >= 0 ? 'up' : 'down' }, `${diff >= 0 ? '+' : ''}${diff}`)),
+      h('div', { className: 'row' }, cur.moves.length > 0 && h('button', { value: 'review', className: 'primary' }, 'Review this game'), h('button', { value: 'new' }, 'New game'), h('button', { value: '' , className: 'link' }, 'Look at the board'))));
+    d.addEventListener('close', () => { d.remove(); if (d.returnValue === 'review') go('review', game.id); else if (d.returnValue === 'new') go('play'); });
+    document.body.append(d);
+    setTimeout(() => d.showModal(), 600);
+    talk.say(h('p', {}, `${['You lost', 'Draw', 'You won'][score * 2]}. ${how}`), h('div', { className: 'row' }, cur.moves.length > 0 && button('Review this game', () => go('review', game.id), 'primary small'), button('New game', () => go('play'), 'small')));
+  }
+  draw();
+  return turn();
+}
+
+// Numbered move pairs; `first` is the move number of the starting position.
+function moveRows(sans, black = false, cell = san => h('span', { className: 'mv' }, san), first = 1) {
+  const all = black ? [null, ...sans] : sans, rows = [];
+  for (let i = 0; i < all.length; i += 2) {
+    const li = h('li', {}, h('span', { className: 'no' }, `${first + i / 2}.`), all[i] === null ? h('span', { className: 'mv' }, '…') : cell(all[i], black ? i - 1 : i), i + 1 < all.length && cell(all[i + 1], black ? i : i + 1));
+    rows.push(li);
+  }
+  return rows;
+}
+
+// ---------- Import ----------
+
+function importScreen(signal) {
+  const list = h('div', { className: 'pick' });
+  let site = 'chesscom';
+  const name = h('input', { name: 'user', autocomplete: 'off', autocapitalize: 'none', spellcheck: false, required: true, placeholder: 'Your username' });
+  const tabs = h('div', { className: 'tabs', role: 'tablist' });
+  const online = h('form', { className: 'import-form' }, h('label', { className: 'field' }, h('span', {}, 'Username'), name),
+    h('p', { className: 'small muted' }, 'Finds your latest public games, up to 30. No password needed. Your username is sent only to that site.'),
+    h('button', { className: 'primary' }, 'Find my games'));
+  const text = h('textarea', { rows: 7, spellcheck: false, placeholder: '[Event "…"]\n1. e4 e5 2. Nf3 …' }), file = h('input', { type: 'file', accept: '.pgn,.txt' }), who = h('input', { autocomplete: 'off', placeholder: 'Optional' });
+  const pasted = h('form', { className: 'import-form', hidden: true },
+    h('label', { className: 'field' }, h('span', {}, 'Open a PGN file'), file), h('label', { className: 'field' }, h('span', {}, 'Or paste PGN text'), text),
+    h('label', { className: 'field' }, h('span', {}, 'Your name in these games'), who), h('button', { className: 'primary' }, 'Read games'));
+  for (const [key, label] of [['chesscom', 'Chess.com'], ['lichess', 'Lichess'], ['pgn', 'PGN file or text']]) {
+    const t = h('button', { type: 'button', role: 'tab', textContent: label, onclick: () => {
+      site = key === 'pgn' ? site : key;
+      for (const b of tabs.children) b.setAttribute('aria-selected', b === t);
+      online.hidden = key === 'pgn'; pasted.hidden = key !== 'pgn';
+    } });
+    t.setAttribute('aria-selected', key === 'chesscom');
+    tabs.append(t);
+  }
+  file.onchange = guard(async () => { if (file.files[0]) text.value = await file.files[0].text(); });
+  online.onsubmit = guard(async e => {
+    e.preventDefault();
+    const submit = online.querySelector('button');
+    submit.disabled = true; submit.textContent = 'Finding games…'; list.replaceChildren();
+    try { choose(await fetchGames(site, name.value, signal), name.value); } finally { submit.disabled = false; submit.textContent = 'Find my games'; }
+  });
+  pasted.onsubmit = e => { e.preventDefault(); choose(text.value, who.value); };
+  main.append(h('div', { className: 'import-head' }, h('h1', {}, 'Import games'), h('p', { className: 'lead' }, 'Bring in games from another site and review them here.')),
+    h('section', { className: 'tile import-box' }, tabs, online, pasted), list);
+
+  function choose(pgn, user) {
+    const { games, skipped } = parseMany(pgn, user, S.games);
+    const reasons = Object.entries(skipped.reduce((n, r) => ({ ...n, [r]: (n[r] ?? 0) + 1 }), {})).map(([r, n]) => `${n} skipped: ${r}.`);
+    toast([games.length ? `${games.length} new game${games.length > 1 ? 's' : ''} found.` : 'No new games found.', ...reasons].join(' '), games.length ? '' : 'bad');
+    if (!games.length) return list.replaceChildren();
+    const rows = games.map((g, i) => {
+      const box = h('input', { type: 'checkbox', checked: i < 5 });
+      const pick = h('select', { ariaLabel: 'Which side did you play?' }, h('option', { value: '' }, 'Which side were you?'), h('option', { value: 'w' }, `White, ${g.white}`), h('option', { value: 'b' }, `Black, ${g.black}`));
+      pick.value = g.side ?? '';
+      pick.onchange = () => { g.side = pick.value || null; row.querySelector('.chip').replaceWith(resultChip(g)); };
+      const row = h('li', {}, h('label', { className: 'game-row' }, box, resultChip(g), h('span', { className: 'g-main' }, h('strong', {}, versus(g)), h('small', {}, gameDetail(g)))), !g.side && pick);
+      return { g, box, pick, el: row };
+    });
+    const add = button('Import and review', () => {
+      const chosen = rows.filter(r => r.box.checked);
+      if (!chosen.length) return toast('Pick at least one game.', 'bad');
+      if (chosen.some(r => !r.pick.value)) return toast('Choose which side you played in each picked game.', 'bad');
+      const added = chosen.map(r => ({ ...r.g, side: r.pick.value, id: newId(), analysis: null }));
+      S.games.unshift(...added); keep();
+      added.length === 1 ? go('review', added[0].id) : go('review', added.map(g => g.id));
+    }, 'primary');
+    list.replaceChildren(h('div', { className: 'pick-head' }, h('h2', {}, 'Pick games to review'), add), h('ul', { className: 'games' }, rows.map(r => r.el)));
+    list.scrollIntoView({ block: 'start', behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth' });
+  }
+}
+
+const opponent = g => g.side === 'b' ? g.white : g.black;
+const versus = g => `${g.white}${g.whiteElo ? ` (${g.whiteElo})` : ''} vs ${g.black}${g.blackElo ? ` (${g.blackElo})` : ''}`;
+const gameDetail = g => [g.date, g.speed, g.opening, (n => `${n} move${n === 1 ? '' : 's'}`)(Math.ceil(g.moves.length / 2))].filter(Boolean).join(', ');
+function outcome(g) {
+  if (g.result === '1/2-1/2') return 'draw';
+  if (!g.side || !['1-0', '0-1'].includes(g.result)) return 'none';
+  return (g.result === '1-0') === (g.side === 'w') ? 'win' : 'loss';
+}
+const resultWord = g => ({ win: 'Won', loss: 'Lost', draw: 'Drawn', none: 'Played' })[outcome(g)];
+function resultChip(g) {
+  const o = outcome(g);
+  const el = h('span', { className: `chip ${o}`, textContent: { win: 'W', loss: 'L', draw: '½', none: '·' }[o] });
+  el.title = resultWord(g);
+  return el;
+}
+function finalFen(g) { const c = new Chess(g.startFen); for (const m of g.moves) c.move(toMove(m)); return c.fen(); }
+
+// ---------- Review ----------
+
+async function review(signal, arg) {
+  if (Array.isArray(arg)) return reviewMany(signal, arg);
+  const game = S.games.find(g => g.id === arg);
+  if (!game) return gameList();
+  if (!game.side) return askSide(game);
+  if (!game.analysis) await analyseGame(game, signal);
+  reviewGame(game, signal);
+}
+
+function askSide(game) {
+  main.append(h('section', { className: 'welcome' }, h('h1', {}, 'Which side did you play?'), h('p', { className: 'lead' }, versus(game)),
+    h('div', { className: 'choices two' }, [['w', game.white], ['b', game.black]].map(([s, n]) => h('button', { type: 'button', className: 'choice', onclick: () => { game.side = s; keep(); go('review', game.id); } },
+      html('span', 'side-art', pieceSvg('k', s)), h('strong', {}, s === 'w' ? 'White' : 'Black'), h('span', {}, n))))));
+}
+
+// Shows the game flicking past on the board while the engine works through it.
+async function analyseGame(game, signal, heading = 'Analysing your game') {
+  const c = new Chess(game.startFen), fens = [c.fen(), ...game.moves.map(m => { c.move(toMove(m)); return c.fen(); })], lines = [];
+  const board = new Board({ flipped: game.side === 'b' }), bar = h('div', { className: 'meter' }, h('span'));
+  const count = h('p', { className: 'muted' });
+  main.replaceChildren(h('section', { className: 'analysing' }, board.el, h('div', {}, h('h1', {}, heading), h('p', { className: 'lead' }, versus(game)), bar, count,
+    button('Cancel', () => go('review'), 'small'))));
+  for (const [i, fen] of fens.entries()) {
+    board.show(fen, { last: game.moves[i - 1] });
+    count.textContent = `Move ${Math.ceil(i / 2)} of ${Math.ceil(game.moves.length / 2)}`;
+    lines.push(await engine.analyse(fen, signal, 2));
+    bar.firstChild.style.width = `${(i + 1) / fens.length * 100}%`;
+  }
+  game.analysis = coach.analyse(game, lines);
+  game.analysis.best = game.analysis.best.map(pv => pv.slice(0, 8));
+  for (const m of game.analysis.mistakes)
+    if (!S.puzzles.some(p => p.fen === m.fen)) S.puzzles.push({ fen: m.fen, type: m.type ?? '', stage: 0, due: 0, done: false });
+  keep();
+}
+
+async function reviewMany(signal, ids) {
+  const games = S.games.filter(g => ids.includes(g.id));
+  for (const [i, g] of games.entries()) if (!g.analysis) await analyseGame(g, signal, `Analysing game ${i + 1} of ${games.length}`);
+  go('review');
+}
+
+function gameList() {
+  const done = S.games.filter(g => g.analysis), waiting = S.games.filter(g => !g.analysis && g.side), top = coach.commonest(done);
+  main.append(h('div', { className: 'import-head' }, h('h1', {}, 'Your games'),
+    h('p', { className: 'lead' }, S.games.length ? 'Open a game to see every move rated and explained.' : 'No games yet. Play one here, or bring in your games from another site.')));
+  if (!S.games.length) { main.append(h('div', { className: 'row' }, button('Play a game', () => go('play'), 'primary'), button('Import games', () => go('import')))); return; }
+  if (top.length) main.append(h('section', { className: 'tile weak' }, h('h2', {}, `What costs you most in ${done.length} reviewed game${done.length > 1 ? 's' : ''}`),
+    h('ol', {}, top.slice(0, 3).map(([t, n]) => h('li', {}, h('strong', {}, coach.LABEL[t] ?? t), h('span', {}, `${n} time${n > 1 ? 's' : ''}`)))), button('Practise these', () => go('puzzles'), 'primary small')));
+  if (waiting.length > 1) main.append(button(`Review all ${waiting.length} waiting games`, () => go('review', waiting.map(g => g.id)), 'small'));
+  main.append(h('ul', { className: 'games' }, S.games.map(g => {
+    const acc = g.analysis?.accuracy[g.side];
+    const del = button('Delete', () => {
+      if (del.textContent === 'Delete') { del.textContent = 'Delete for good?'; del.classList.add('danger'); return; }
+      S.games = S.games.filter(x => x !== g); keep(); go('review');
+    }, 'link');
+    return h('li', {}, h('button', { type: 'button', className: 'game-row', onclick: () => go('review', g.id) }, resultChip(g),
+      h('span', { className: 'g-main' }, h('strong', {}, versus(g)), h('small', {}, gameDetail(g))),
+      h('span', { className: 'g-acc' }, acc != null ? [h('strong', {}, `${acc}%`), h('small', {}, 'accuracy')] : h('small', {}, 'Not reviewed'))), del);
+  })));
+}
+
+function evalText(score) {
+  if (score.mate !== undefined) return score.mate === 0 ? '#' : `M${Math.abs(score.mate)}`;
+  const v = score.cp / 100;
+  return `${v > 0 ? '+' : ''}${v.toFixed(1)}`;
+}
+
+function reviewGame(game, signal) {
+  const c = new Chess(game.startFen), black = c.turn() === 'b', fens = [c.fen()], ms = [];
+  const sans = game.moves.map(m => { const mv = c.move(toMove(m)); ms.push(mv); fens.push(c.fen()); return mv.san; });
+  const A = game.analysis, me = game.side, opp = me === 'w' ? 'b' : 'w';
+  const board = new Board({ flipped: me === 'b' }), cells = [];
+  const name = s => s === 'w' ? game.white : game.black, elo = s => s === 'w' ? game.whiteElo : game.blackElo;
+  const plates = { w: plate(name('w'), elo('w') ? String(elo('w')) : 'White', initial(name('w'))), b: plate(name('b'), elo('b') ? String(elo('b')) : 'Black', initial(name('b'))) };
+  const bar = h('div', { className: 'evalbar' }, h('div', { className: 'fill' }), h('span', { className: 'num' }));
+  if (me === 'b') bar.classList.add('flipped');
+  const talk = coachBubble(), graph = h('div', { className: 'graph' }), actions = h('div', { className: 'row' });
+  let at = 0, follow = null;
+
+  const W = 400, H = 84, X = i => i / Math.max(1, A.evals.length - 1) * W, Y = v => H - v / 100 * H;
+  const pts = A.evals.map((v, i) => `${X(i).toFixed(1)} ${Y(v).toFixed(1)}`);
+  const dots = A.moves.map((m, i) => coach.BAD.includes(m.cls) || m.cls === 'brilliant' || m.cls === 'great' ? `<circle class="dot ${m.cls}" cx="${X(i + 1)}" cy="${Y(A.evals[i + 1])}" r="4"><title>${sans[i]}: ${LABEL[m.cls]}</title></circle>` : '').join('');
+  graph.innerHTML = `<svg viewBox="0 0 ${W} ${H}" preserveAspectRatio="none" role="img" aria-label="White's winning chances through the game"><path class="area" d="M0 ${H}L${pts.join('L')}L${W} ${H}Z"/><path class="mid" d="M0 ${H / 2}H${W}"/><path class="now"/>${dots}</svg>`;
+  graph.onclick = e => { const r = graph.getBoundingClientRect(); show(Math.round((e.clientX - r.left) / r.width * (A.evals.length - 1))); };
+
+  const cell = (san, i) => {
+    const m = A.moves[i], b = h('button', { type: 'button', className: `mv ${m.cls}`, onclick: () => show(i + 1) }, san);
+    if (m.cls !== 'good' && m.cls !== 'excellent') b.insertAdjacentHTML('afterbegin', badgeHtml(m.cls));
+    b.setAttribute('aria-label', `${san}, ${LABEL[m.cls]}`);
+    cells[i] = b;
+    return b;
+  };
+
+  // Report: accuracy and counts for both players.
+  const counts = s => Object.fromEntries(coach.CLASSES.map(k => [k, A.moves.filter((m, i) => m.cls === k && (i % 2 === 0) === ((black ? 'b' : 'w') === s)).length]));
+  const cw = counts('w'), cb = counts('b');
+  const worst = A.moves.map((m, i) => ({ ...m, i })).filter(m => coach.BAD.includes(m.cls) && (m.i % 2 === 0) === ((black ? 'b' : 'w') === me))
+    .sort((a, b) => (A.evals[a.i] - A.evals[a.i + 1]) * (me === 'w' ? 1 : -1) < (A.evals[b.i] - A.evals[b.i + 1]) * (me === 'w' ? 1 : -1) ? 1 : -1).slice(0, 3).sort((a, b) => a.i - b.i);
+  const report = h('div', { className: 'report' },
+    h('div', { className: 'accs' }, ['w', 'b'].map(s => h('div', { className: `acc-card ${s}${s === me ? ' me' : ''}` }, h('small', {}, s === me ? 'You' : name(s)), h('strong', {}, A.accuracy[s] != null ? `${A.accuracy[s]}` : '–'), h('small', {}, 'accuracy')))),
+    h('table', { className: 'counts' }, h('caption', { className: 'visually-hidden' }, 'Moves by label'),
+      h('thead', {}, h('tr', {}, h('th', {}, h('span', { className: 'visually-hidden' }, 'Label')), h('th', {}, name('w')), h('th', {}, name('b')))),
+      h('tbody', {}, coach.CLASSES.map(k => h('tr', { className: k }, h('th', {}, html('span', 'lbl', `${badgeHtml(k)}${LABEL[k]}`)), h('td', {}, String(cw[k])), h('td', {}, String(cb[k])))))),
+    worst.length ? h('div', { className: 'moments' }, h('h2', {}, 'Your key moments'), worst.map(m => h('button', { type: 'button', className: `moment ${m.cls}`, onclick: () => { view('moves'); show(m.i + 1); } },
+      html('span', '', badgeHtml(m.cls)), h('span', {}, `Move ${moveNo(fens[m.i])}: ${sans[m.i]}`), h('small', {}, LABEL[m.cls])))) : h('p', { className: 'muted' }, 'No real mistakes from you this game. Well played.'),
+    button('Step through the game', () => { view('moves'); show(1); }, 'primary wide'));
+  const sheet = h('div', { className: 'sheet-wrap' }, h('ol', { className: 'sheet' }, moveRows(sans, black, cell, moveNo(game.startFen))));
+  const nav = h('div', { className: 'navbar' }, iconButton('first', 'Start', () => show(0)), iconButton('prev', 'Back', () => show(at - 1)), iconButton('next', 'Forward', () => show(at + 1)), iconButton('last', 'End', () => show(game.moves.length)));
+  const moves = h('div', { className: 'moves-view' }, graph, talk, actions, sheet, nav);
+  const tabs = h('div', { className: 'tabs', role: 'tablist' });
+  const views = { report, moves };
+  for (const [k, label] of [['report', 'Report'], ['moves', 'Moves']]) tabs.append(h('button', { type: 'button', role: 'tab', textContent: label, onclick: () => view(k) }));
+  function view(k) {
+    for (const [name, el] of Object.entries(views)) el.hidden = name !== k;
+    for (const b of tabs.children) b.setAttribute('aria-selected', b.textContent.toLowerCase() === k);
+  }
+
+  arena(board, { top: plates[opp], bottom: plates[me], bar, panel: [h('div', { className: 'panel-head' }, h('h1', {}, 'Game review'),
+    h('p', { className: 'small muted' }, `${resultWord(game)}, ${game.result}`, game.url ? [', ', h('a', { href: game.url, target: '_blank', rel: 'noreferrer' }, 'original game')] : null)), tabs, report, moves] });
+  view('report');
+
+  function show(i, sound = true) {
+    if (follow) { clearInterval(follow); follow = null; }
+    const prevAt = at;
+    at = Math.min(Math.max(i, 0), game.moves.length);
+    const m = A.moves[at - 1], played = game.moves[at - 1];
+    const arrows = m && !['best', 'brilliant', 'great'].includes(m.cls) && m.best ? [[m.best, 'best']] : [];
+    board.show(fens[at], { last: played, arrows, badge: m && { sq: played.slice(2, 4), cls: m.cls } }, Math.abs(at - prevAt) === 1);
+    if (sound && at === prevAt + 1) playMove(ms[at - 1]);
+    const { taken, lead } = material(fens[at]);
+    plates.w.update(taken.w, lead.w); plates.b.update(taken.b, lead.b);
+    const score = A.scores[at];
+    bar.querySelector('.fill').style.height = `${A.evals[at]}%`;
+    bar.querySelector('.num').textContent = evalText(score);
+    bar.classList.toggle('black-ahead', A.evals[at] < 50);
+    cells.forEach((b, n) => b.toggleAttribute('aria-current', n === at - 1));
+    graph.querySelector('.now').setAttribute('d', `M${X(at)} 0V${H}`);
+    actions.replaceChildren();
+    if (!m) talk.say(h('p', {}, at ? '' : 'The starting position. Step forward to see each move rated.'));
+    else {
+      const mover = (at - 1) % 2 === 0 ? (black ? 'b' : 'w') : (black ? 'w' : 'b');
+      talk.say(h('p', { className: `verdict ${m.cls}` }, html('span', '', badgeHtml(m.cls)), `${sans[at - 1]} ${VERDICT[m.cls]}`),
+        h('p', {}, m.text.replace(/^\S+ is [^.]*\.\s*/, '') || '\u00a0'), h('p', { className: 'small muted' }, mover === me ? 'Your move' : `${name(mover)}'s move`));
+      if (m.best && m.best !== played) actions.append(button('Best move', () => board.show(fens[at - 1], { arrows: [[m.best, 'best']] }, true), 'small'));
+      if (A.best[at]?.length) actions.append(button('Show follow-up', () => followUp(), 'small'));
+      if (coach.BAD.includes(m.cls) || m.cls === 'inaccuracy') actions.append(button('Retry', () => retry(at - 1), 'small primary'));
+    }
+    const box = sheet;
+    if (cells[at - 1]) box.scrollTop = cells[at - 1].offsetTop - box.clientHeight / 2;
+  }
+  // Plays the engine's best line from the current position, then returns.
+  function followUp() {
+    const line = A.best[at], cc = new Chess(fens[at]), base = at;
+    let k = 0;
+    follow = setInterval(() => {
+      if (k >= line.length || at !== base) { clearInterval(follow); follow = null; return; }
+      const mv = cc.move(toMove(line[k++]));
+      board.show(cc.fen(), { last: mv.from + mv.to, arrows: [] });
+      playMove(mv);
+    }, 750);
+    actions.replaceChildren(button('Back to the game', () => show(at, false), 'small'));
+  }
+  function retry(i) {
+    exercise(signal, { fen: fens[i], title: 'Find a better move', prompt: `${sans[i]} was played here. What is better?`, explanation: A.moves[i].text,
+      done: button('Back to review', () => { reviewGame(game, signal); }, 'small') });
+  }
+  addEventListener('keydown', e => {
+    if (e.target.closest?.('input, textarea, select, .board')) return;
+    const to = { ArrowLeft: at - 1, ArrowRight: at + 1, Home: 0, End: game.moves.length }[e.key];
+    if (to === undefined) return;
+    e.preventDefault();
+    if (views.moves.hidden) view('moves');
+    show(to);
+  }, { signal });
+  show(0);
+}
+
+// ---------- Exercises: one position, one good move ----------
+
+// `answers` (uci list) is for positions where theory, not the engine, decides the right move.
+function exercise(signal, { fen, title, prompt, explanation, answers, done, onResult = () => {}, top }) {
+  const side = new Chess(fen).turn(), talk = coachBubble();
+  const reveal = button('Show answer', guard(async () => {
+    const line = answers ? { pv: answers.slice(0, 1) } : await engine.analyse(fen, signal);
+    if (first) { first = false; onResult(false); }
+    solved(line, 'The answer: ', false);
+  }), 'small');
+  const board = new Board({ flipped: side === 'b', onMove: guard(answer) });
+  let first = true;
+  arena(board, { top: top ?? h('div', { className: 'plate quiet' }, h('strong', {}, title)), bottom: h('div', { className: 'plate quiet' }, h('span', { className: `to-move ${side}` }), h('span', {}, side === 'w' ? 'White to move' : 'Black to move')),
+    panel: [h('div', { className: 'panel-head' }, h('h1', {}, title)), talk, h('div', { className: 'row' }, reveal, done)] });
+  talk.say(h('p', {}, prompt));
+  board.show(fen, {}, false); board.movable = true;
+
+  function solved(line, lead, good = true) {
+    board.movable = false; reveal.hidden = true;
+    board.show(fen, { arrows: [[line.pv[0], 'best']] });
+    board.el.classList.remove('wrong'); board.el.classList.toggle('right', good);
+    talk.say(h('p', { className: good ? 'verdict best' : 'verdict' }, good ? html('span', '', badgeHtml('best')) : null, `${lead}${coach.sanLine(fen, line.pv)}`), explanation ? h('p', {}, explanation) : null);
+    done.classList.add('primary');
+  }
+  async function answer(uci) {
+    reveal.disabled = true;
+    const c = new Chess(fen), mv = c.move(toMove(uci));
+    board.show(c.fen(), { last: uci });
+    playMove(mv);
+    talk.say(h('p', { className: 'thinking' }, 'Checking', h('span', { className: 'dots' })));
+    const tried = await tryMove(fen, uci, signal), ok = answers ? answers.includes(uci) : tried.ok;
+    const before = answers && ok ? { ...tried.before, pv: [uci] } : tried.before;
+    reveal.disabled = false;
+    if (first) { first = false; onResult(ok); }
+    if (ok) { playSignal('good'); return solved(before, uci === tried.before.pv[0] || answers ? 'Correct. ' : 'Correct, that works too. Main line: '); }
+    playSignal('bad');
+    const j = coach.judge(fen, uci, tried.before, tried.after);
+    // Say what goes wrong without giving the answer away.
+    const why = /^(You|Better)/.test(j.text ?? 'You') ? 'There is something stronger.' : j.text.replace(/ Better was .*$/, '');
+    talk.say(h('p', { className: 'verdict mistake' }, `${mv.san} is not it.`), h('p', {}, `${why} Try again.`));
+    board.el.classList.remove('wrong'); board.el.getBoundingClientRect(); board.el.classList.add('wrong');
+    setTimeout(() => { board.show(fen); board.movable = true; }, 450);
+  }
+}
+
+async function tryMove(fen, uci, signal) {
+  const before = await engine.analyse(fen, signal), after = await engine.analyse(afterMove(fen, uci), signal);
+  return { before, after, ok: coach.solves(uci, before, after) };
+}
+
+// ---------- Puzzles ----------
+
+function puzzles(signal) {
+  for (const fen of S.puzzles.length ? [] : STARTERS) S.puzzles.push({ fen, type: '', stage: 0, due: 0, done: false });
+  const now = Date.now(), due = S.puzzles.filter(p => !p.done && p.due <= now).sort((a, b) => a.due - b.due);
+  if (!due.length) {
+    const next = Math.min(...S.puzzles.filter(p => !p.done).map(p => p.due));
+    main.append(h('section', { className: 'welcome' }, h('h1', {}, 'All caught up'),
+      h('p', { className: 'lead' }, Number.isFinite(next) ? `Your next puzzle comes back on ${new Date(next).toLocaleDateString()}. Spacing them out is what makes them stick.` : 'You have mastered every puzzle.'),
+      h('p', {}, 'Review more games to add puzzles from your own mistakes.'), h('div', { className: 'row' }, button('Play a game', () => go('play'), 'primary'), button('Import games', () => go('import')))));
+    return;
+  }
+  const p = due[0], next = button('Next puzzle', () => go('puzzles'), 'small');
+  const top = h('div', { className: 'plate quiet puzzle-top' }, h('strong', {}, p.type ? 'From one of your games' : 'Starter puzzle'),
+    h('span', { className: 'muted small' }, `${due.length} to do · streak ${S.streak}`));
+  exercise(signal, {
+    fen: p.fen, title: 'Puzzle', top, done: next,
+    prompt: p.type ? `You went wrong in this position before. ${coach.LABEL[p.type] ? `The theme: ${coach.LABEL[p.type].toLowerCase()}.` : ''} Find the best move.` : 'Find the best move.',
+    onResult: ok => { Object.assign(p, coach.schedule(p, ok, Date.now())); S.streak = ok ? S.streak + 1 : 0; if (ok) S.solved++; keep(); },
+  });
+}
+
+// ---------- Lessons ----------
+
+const GOAL = { mate: 'Goal: checkmate.', promote: 'Goal: promote the pawn safely.', draw: 'Goal: hold the draw.' };
+
+function lessons(signal, arg) {
+  if (!arg) {
+    main.append(h('div', { className: 'import-head' }, h('h1', {}, 'Lessons'), h('p', { className: 'lead' }, 'Short lessons you play on the board, from first checkmates to the endings every strong player knows.')));
+    for (const lvl of ['Beginner', 'Intermediate', 'Advanced'])
+      main.append(h('h2', { className: 'lesson-level' }, lvl), h('ul', { className: 'lessons' }, LESSONS.filter(l => l.level === lvl).map(l => h('li', {}, h('button', { type: 'button', className: S.lessons.includes(l.id) ? 'done' : '', onclick: () => go('lessons', { l, step: 0 }) },
+        miniBoard(l.steps[0].fen, l.steps[0].fen.split(' ')[1] === 'b'), h('span', { className: 'l-text' }, h('strong', {}, l.title), h('span', {}, l.intro), h('small', {}, S.lessons.includes(l.id) ? 'Done' : `${l.steps.length} step${l.steps.length > 1 ? 's' : ''}`)))))));
+    return;
+  }
+  const { l, step } = arg, s = l.steps[step], last = step === l.steps.length - 1;
+  const advance = button(last ? 'Finish lesson' : 'Next step', () => {
+    if (!last) return go('lessons', { l, step: step + 1 });
+    if (!S.lessons.includes(l.id)) S.lessons.push(l.id);
+    keep(); toast(`Lesson done: ${l.title}.`); go('lessons');
+  }, 'small');
+  const title = l.title, prompt = `${step ? '' : l.intro + ' '}${s.text}`;
+  const top = h('div', { className: 'plate quiet' }, h('strong', {}, l.title), h('span', { className: 'steps' }, l.steps.map((_, i) => h('i', { className: i < step ? 'done' : i === step ? 'now' : '' }))));
+  advance.hidden = true;
+  if (s.goal === 'find') return exercise(signal, { fen: s.fen, title, prompt, top, answers: s.answers, explanation: s.why, done: advance, onResult: () => { advance.hidden = false; } });
+  return playOut(signal, s, title, prompt, advance, top);
+}
+
+function playOut(signal, s, title, prompt, advance, top) {
+  const c = new Chess(s.fen), me = c.turn(), talk = coachBubble();
+  const board = new Board({ flipped: me === 'b', onMove: guard(move) });
+  let count = 0;
+  arena(board, { top, bottom: h('div', { className: 'plate quiet' }, h('span', { className: `to-move ${me}` }), h('strong', {}, GOAL[s.goal])),
+    panel: [h('div', { className: 'panel-head' }, h('h1', {}, title)), talk, h('div', { className: 'row' }, button('Show a good move', guard(async () => {
+      if (!board.movable) return;
+      const fen = c.fen(), line = await engine.analyse(fen, signal);
+      if (c.fen() === fen) board.show(fen, { arrows: [[line.pv[0], 'hint']] });
+    }), 'small'), button('Start over', () => { c.load(s.fen); count = 0; ready(); talk.say(h('p', {}, prompt)); }, 'small'), advance)] });
+  talk.say(h('p', {}, prompt));
+  function ready(last) { board.show(c.fen(), { last }); board.movable = true; }
+  function success(text) { board.movable = false; playSignal('win'); board.el.classList.add('right'); talk.say(h('p', { className: 'verdict best' }, html('span', '', badgeHtml('best')), text)); advance.hidden = false; advance.classList.add('primary'); }
+
+  async function move(uci) {
+    const fen = c.fen(), played = c.move(toMove(uci));
+    board.show(c.fen(), { last: uci }); playMove(played);
+    if (c.isCheckmate()) return success('Checkmate. Well done.');
+    if (c.isDraw()) return s.goal === 'draw' ? success('Draw. You held it.') : slip(fen, c.isStalemate() ? 'That is stalemate, so the game is only drawn.' : 'That is a draw, and the win is gone.');
+    talk.say(h('p', { className: 'thinking' }, 'Thinking', h('span', { className: 'dots' })));
+    const reply = await engine.analyse(c.fen(), signal), chances = 100 - winPct(reply.score);
+    if (c.history().at(-1) !== played.san) return;
+    if (chances < (s.goal === 'draw' ? 25 : 75)) return slip(fen, `${played.san} ${s.goal === 'draw' ? 'lets your opponent win' : 'lets the win slip away'}.`);
+    if (s.goal === 'promote' && played.promotion) return success('Promoted, and still winning. Well done.');
+    if (s.goal === 'draw' && ++count >= s.moves) return success(`You held for ${s.moves} moves. Well done.`);
+    await new Promise(r => setTimeout(r, 300));
+    const rm = c.move(toMove(reply.pv[0]));
+    playMove(rm);
+    talk.say(h('p', {}, s.goal === 'draw' ? `${s.moves - count} more to hold.` : 'Keep going.'));
+    if (c.isDraw()) { board.show(c.fen()); return s.goal === 'draw' ? success('Draw. You held it.') : slip(fen, 'That is a draw, and the win is gone.'); }
+    ready(reply.pv[0]);
+  }
+  function slip(fen, text) {
+    playSignal('bad');
+    talk.say(h('p', { className: 'verdict mistake' }, text), h('p', {}, 'Try a different move.'));
+    while (c.fen() !== fen) c.undo();
+    setTimeout(ready, 400);
+  }
+  ready();
+}
+
+// ---------- Backup, sound and navigation ----------
+
+document.querySelector('#backup').onclick = () => {
+  const a = h('a', { href: URL.createObjectURL(new Blob([JSON.stringify(S)], { type: 'application/json' })), download: `chess-trainer-${new Date().toISOString().slice(0, 10)}.json` });
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+};
+const restore = document.querySelector('#restore');
+restore.onchange = guard(async () => {
+  const file = restore.files[0];
+  restore.value = '';
+  if (!file) return;
+  let raw;
+  try { raw = JSON.parse(await file.text()); } catch { throw new Error('That file is not a Chess Trainer backup.'); }
+  if (!Array.isArray(raw?.games) || !Array.isArray(raw?.puzzles)) throw new Error('That file is not a Chess Trainer backup.');
+  const next = cleanState(raw);
+  const ask = h('dialog', {}, h('form', { method: 'dialog', className: 'stack' }, h('p', {}, `Replace what is saved here (${S.games.length} games) with the backup (${next.games.length} games)?`),
+    h('div', { className: 'row' }, h('button', { value: 'yes', className: 'primary' }, 'Replace'), h('button', { value: '' }, 'Cancel'))));
+  ask.onclose = () => { ask.remove(); if (ask.returnValue === 'yes') { S = next; keep(); go('home'); } };
+  document.body.append(ask);
+  ask.showModal();
+});
+
+const mute = document.querySelector('#mute');
+function drawMute() {
+  mute.innerHTML = `${icon(isMuted() ? 'mute' : 'sound')}<span>${isMuted() ? 'Sound off' : 'Sound on'}</span>`;
+  mute.setAttribute('aria-pressed', String(!isMuted()));
+}
+mute.onclick = () => { setMuted(!isMuted()); drawMute(); };
+drawMute();
+
+for (const b of document.querySelectorAll('[data-screen]')) b.onclick = () => go(b.dataset.screen);
+go('home');

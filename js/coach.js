@@ -1,0 +1,275 @@
+// Pure logic: grading, explanations, level and puzzle schedule. No DOM, no engine.
+// A "line" is {score: {cp} | {mate}, pv: [uci]}, scored for the side to move.
+import { Chess } from '../vendor/chess.js';
+
+const VALUE = { p: 1, n: 3, b: 3, r: 5, q: 9, k: 0 };
+const NAME = { p: 'pawn', n: 'knight', b: 'bishop', r: 'rook', q: 'queen', k: 'king' };
+const SLIDES = { b: [[1, 1], [1, -1], [-1, 1], [-1, -1]], r: [[1, 0], [-1, 0], [0, 1], [0, -1]] };
+SLIDES.q = [...SLIDES.b, ...SLIDES.r];
+
+export const LABEL = {
+  missedMate: 'Missed checkmate', allowedMate: 'Allowed checkmate', backRank: 'Back-rank weakness',
+  hanging: 'Left a piece undefended', exchange: 'Losing exchange', missedCapture: 'Missed winning capture',
+  fork: 'Fork', pin: 'Pin', other: 'Better move available',
+};
+
+export const toMove = uci => ({ from: uci.slice(0, 2), to: uci.slice(2, 4), promotion: uci[4] });
+
+export function winPct({ cp, mate }) {
+  if (mate !== undefined) return mate > 0 ? 100 : 0;
+  return 100 / (1 + Math.exp(-0.00368208 * cp));
+}
+
+export const grade = drop => drop >= 30 ? 'blunder' : drop >= 20 ? 'mistake' : drop >= 10 ? 'inaccuracy' : 'good';
+
+export function sanLine(fen, pv, max = 6) {
+  const c = new Chess(fen);
+  return pv.slice(0, max).map((m, i) => {
+    const n = c.moveNumber(), white = c.turn() === 'w';
+    const san = c.move(toMove(m)).san;
+    return white ? `${n}. ${san}` : i ? san : `${n}... ${san}`;
+  }).join(' ');
+}
+
+function material(chess, color) {
+  return chess.board().flat().reduce((n, p) => p ? n + (p.color === color ? 1 : -1) * VALUE[p.type] : n, 0);
+}
+
+// Most the side to move can win by capturing on one square. Legal moves only, so pins count.
+function exchange(chess, square) {
+  const takes = chess.moves({ verbose: true }).filter(m => m.to === square && m.captured)
+    .sort((a, b) => VALUE[a.piece] - VALUE[b.piece])[0];
+  if (!takes) return 0;
+  chess.move(takes);
+  const gain = VALUE[takes.captured] - exchange(chess, square);
+  chess.undo();
+  return Math.max(0, gain);
+}
+
+// Material the first mover gains along the line, measured once captures stop.
+function lineGain(fen, pv) {
+  const c = new Chess(fen), me = c.turn(), start = material(c, me);
+  for (let i = 0; i < pv.length; i++) {
+    const m = c.move(toMove(pv[i]));
+    if (i >= 4 && !m.captured) { c.undo(); break; }
+    if (i >= 8) break;
+  }
+  return material(c, me) - start;
+}
+
+function forkTargets(chess, square) {
+  const { type, color } = chess.get(square), foe = color === 'w' ? 'b' : 'w';
+  return chess.board().flat().filter(p => p && p.color === foe && chess.attackers(p.square, color).includes(square) &&
+    (p.type === 'k' || VALUE[p.type] > VALUE[type] || (p.type !== 'p' && !chess.attackers(p.square, foe).length)));
+}
+
+function pinned(chess, square) {
+  const { type, color } = chess.get(square);
+  for (const [dx, dy] of SLIDES[type] ?? []) {
+    let first = null, x = square.charCodeAt(0), y = +square[1];
+    while ((x += dx) >= 97 && x <= 104 && (y += dy) >= 1 && y <= 8) {
+      const sq = String.fromCharCode(x) + y, p = chess.get(sq);
+      if (!p) continue;
+      if (p.color === color) break;
+      if (first) {
+        if (p.type === 'k' || VALUE[p.type] > VALUE[first.type]) return { ...first, behind: p.type };
+        break;
+      }
+      if (p.type === 'k') break;
+      first = { square: sq, type: p.type };
+    }
+  }
+  return null;
+}
+
+function isBackRank(chess, last) {
+  const foe = chess.turn(), king = chess.findPiece({ type: 'k', color: foe })[0], home = foe === 'w' ? '1' : '8';
+  if (king[1] !== home || last.to[1] !== home || !'rq'.includes(chess.get(last.to).type)) return false;
+  const up = foe === 'w' ? '2' : '7';
+  return [-1, 0, 1].map(d => String.fromCharCode(king.charCodeAt(0) + d) + up)
+    .filter(s => s[0] >= 'a' && s[0] <= 'h').every(s => chess.get(s)?.color === foe);
+}
+
+// The idea that makes a line work for the side to move, or null if none can be proven.
+export function tactic(fen, { score, pv }) {
+  if (!pv.length) return null;
+  const c = new Chess(fen), me = c.turn(), foe = me === 'w' ? 'b' : 'w';
+  if (score.mate > 0) {
+    let last;
+    for (const m of pv) last = c.move(toMove(m));
+    return { type: 'mate', in: score.mate, backRank: c.isCheckmate() && isBackRank(c, last) };
+  }
+  const guarded = c.attackers(pv[0].slice(2, 4), foe).length > 0;
+  const m = c.move(toMove(pv[0]));
+  const net = (m.captured ? VALUE[m.captured] : 0) - exchange(c, m.to);
+  const gain = lineGain(fen, pv);
+  if (gain < 1) return null;
+  if (m.captured && net > 0) return { type: guarded ? 'exchange' : 'hanging', square: m.to, piece: m.captured, san: m.san, gain: net };
+  if (gain < 2 || exchange(c, m.to) > 0) return null;
+  const targets = forkTargets(c, m.to);
+  if (targets.length > 1) return { type: 'fork', piece: m.piece, square: m.to, targets: targets.map(t => t.type), san: m.san, gain };
+  const pin = pinned(c, m.to);
+  if (pin && pv.slice(1, 6).some((u, i) => i % 2 && u.slice(2, 4) === pin.square))
+    return { type: 'pin', piece: m.piece, square: m.to, target: pin, san: m.san, gain };
+  return { type: 'material', gain };
+}
+
+const list = types => types.map(t => NAME[t]).join(' and ');
+
+// Why `uci` was worse than the best line. Only call it for a move that lost something.
+// `them`: describe the opponent's move ("they") instead of the player's ("you").
+export function explain(fen, uci, before, after, them = false) {
+  const r = explainYou(fen, uci, before, after);
+  if (them) r.text = r.text.replace(/\b(You|you|Your|your)\b/g, w => ({ You: 'They', you: 'they', Your: 'Their', your: 'their' })[w]);
+  return r;
+}
+
+function explainYou(fen, uci, before, after) {
+  const c = new Chess(fen), m = c.move(toMove(uci));
+  const bestSan = new Chess(fen).move(toMove(before.pv[0])).san;
+  const better = `Better was ${bestSan}.`;
+  const threat = tactic(c.fen(), after), chance = tactic(fen, before);
+  if (chance?.type === 'mate' && !(after.score.mate <= 0))
+    return { type: 'missedMate', text: `You had a forced checkmate in ${chance.in}, starting with ${bestSan}.` };
+  if (threat?.type === 'mate' && !(before.score.mate < 0))
+    return threat.backRank
+      ? { type: 'backRank', text: `${m.san} allows checkmate on your back rank: your own pieces block the king's escape. ${better}` }
+      : { type: 'allowedMate', text: `${m.san} allows a forced checkmate in ${threat.in}. ${better}` };
+  // What the move itself captured is not a loss when it is simply recaptured.
+  if (threat && threat.gain - (m.captured ? VALUE[m.captured] : 0) >= 1) {
+    const mine = threat.square === m.to ? `the ${NAME[threat.piece]} you just moved` : `your ${NAME[threat.piece]} on ${threat.square}`;
+    if (threat.type === 'hanging') return { type: 'hanging', text: `After ${m.san}, ${mine} can be taken and nothing protects it. ${better}` };
+    if (threat.type === 'exchange') return { type: 'exchange', text: `After ${m.san}, ${mine} can be taken, and the exchange loses material even if you recapture. ${better}` };
+    if (threat.type === 'fork') return { type: 'fork', text: `${m.san} allows ${threat.san}, a fork: one ${NAME[threat.piece]} attacks your ${list(threat.targets)} at once. ${better}` };
+    if (threat.type === 'pin') return { type: 'pin', text: `${m.san} allows ${threat.san}, pinning your ${NAME[threat.target.type]} on ${threat.target.square} to your ${NAME[threat.target.behind]}. ${better}` };
+  }
+  if (chance?.type === 'hanging' || chance?.type === 'exchange')
+    return { type: 'missedCapture', text: `You could win material with ${bestSan}, taking the ${NAME[chance.piece]} on ${chance.square}.` };
+  if (chance?.type === 'fork') return { type: 'fork', text: `You missed a fork: ${bestSan} attacks the ${list(chance.targets)} at once.` };
+  if (chance?.type === 'pin') return { type: 'pin', text: `You missed a pin: ${bestSan} pins the ${NAME[chance.target.type]} on ${chance.target.square} to the ${NAME[chance.target.behind]}.` };
+  return { type: 'other', text: `${better} The engine's line: ${sanLine(fen, before.pv)}` };
+}
+
+export function judge(fen, uci, before, after) {
+  const drop = uci === before.pv[0] ? 0 : Math.max(0, winPct(before.score) - (100 - winPct(after.score)));
+  const g = grade(drop);
+  return { drop, grade: g, ...(g === 'good' ? {} : explain(fen, uci, before, after)) };
+}
+
+// Puzzles accept any move about as good as the best, but a short mate must stay a mate.
+export function solves(uci, before, after) {
+  if (uci === before.pv[0]) return true;
+  if (before.score.mate > 0 && before.score.mate <= 3 && !(after.score.mate <= 0)) return false;
+  return winPct(before.score) - (100 - winPct(after.score)) <= 5;
+}
+
+export function hints(fen, line) {
+  const t = tactic(fen, line), m = new Chess(fen).move(toMove(line.pv[0]));
+  const idea = {
+    mate: 'There is a forced checkmate. Look at every check first.',
+    hanging: 'One of their pieces has no protection.', exchange: 'There is a capture that wins material.',
+    fork: 'One of your pieces can attack two things at once.', pin: 'Line up an attack: one piece is stuck in front of a bigger one.',
+    material: 'There is a sequence that wins material. Look at checks and attacks on big pieces.',
+  }[t?.type] ?? 'No quick win here. Check what they threaten, then improve your least active piece.';
+  return [idea, `Look at your ${NAME[m.piece]} on ${m.from}.`, `Play ${m.san}.`];
+}
+
+export const neg = s => s.mate !== undefined ? { mate: -s.mate } : { cp: -s.cp };
+
+// Move labels, best first. Thresholds are losses in winning chances (0-100).
+export const CLASSES = ['brilliant', 'great', 'best', 'excellent', 'good', 'inaccuracy', 'mistake', 'miss', 'blunder'];
+export const BAD = ['mistake', 'miss', 'blunder'];
+
+// The moved piece can be won, and it is worth more than what it took.
+function sacrifice(fen, uci) {
+  const c = new Chess(fen), m = c.move(toMove(uci));
+  if ('pk'.includes(m.piece)) return false;
+  return exchange(c, m.to) - (m.captured ? VALUE[m.captured] : 0) >= 2;
+}
+
+function praise(fen, uci, san, before, after, cls, bestSan) {
+  const t = tactic(fen, { score: neg(after.score), pv: [uci, ...after.pv] });
+  const why = !t ? '' : {
+    mate: () => 'It starts a forced checkmate.',
+    hanging: () => `It wins the ${NAME[t.piece]} on ${t.square}, which nothing protected.`,
+    exchange: () => `It wins material in the exchange on ${t.square}.`,
+    fork: () => `It is a fork: the ${NAME[t.piece]} attacks the ${list(t.targets)} at once.`,
+    pin: () => `It pins the ${NAME[t.target.type]} on ${t.target.square} to the ${NAME[t.target.behind]}.`,
+    material: () => 'It starts a sequence that wins material.',
+  }[t.type]();
+  const head = {
+    brilliant: `${san} is brilliant: the piece can be taken, but the sacrifice pays off.`,
+    great: `${san} is the only good move here.`,
+    best: `${san} is the best move.`,
+    excellent: `${san} is excellent, almost as good as the best move.`,
+    good: `${san} is a good move. ${bestSan} was a little stronger.`,
+  }[cls];
+  return [head, why].filter(Boolean).join(' ');
+}
+
+// One move, from the mover's side. `prev` is the label of the opponent's last move.
+export function classify(fen, uci, before, after, prev, them = false) {
+  const san = new Chess(fen).move(toMove(uci)).san, best = before.pv[0];
+  const bestSan = new Chess(fen).move(toMove(best)).san;
+  const me = winPct(before.score), mine = 100 - winPct(after.score);
+  const drop = uci === best ? 0 : Math.max(0, me - mine);
+  let cls;
+  if (drop <= 2 && me < 97 && mine >= 50 && sacrifice(fen, uci)) cls = 'brilliant';
+  else if (uci === best && before.alt && me - winPct(before.alt.score) >= 15 && me >= 15 && me < 97) cls = 'great';
+  else if (uci === best) cls = 'best';
+  else if (drop < 2) cls = 'excellent';
+  else if (drop < 10) cls = 'good';
+  else if (BAD.includes(prev) && drop >= 10 && mine >= 30) cls = 'miss';
+  else cls = grade(drop);
+  if (!BAD.includes(cls) && cls !== 'inaccuracy') return { cls, drop, san, text: praise(fen, uci, san, before, after, cls, bestSan) };
+  const e = explain(fen, uci, before, after, them);
+  const lead = cls === 'miss' ? `${san} misses the chance to punish the last move.` : `${san} is ${cls === 'inaccuracy' ? 'an inaccuracy' : `a ${cls}`}.`;
+  return { cls, drop, san, type: e.type, text: `${lead} ${e.text}` };
+}
+
+// Per-move accuracy from the loss in winning chances, then a mean that punishes big mistakes.
+export const moveAccuracy = drop => Math.min(100, Math.max(0, 103.1668 * Math.exp(-0.04354 * drop) - 3.1669));
+export function accuracy(drops) {
+  if (!drops.length) return null;
+  const acc = drops.map(moveAccuracy), mean = acc.reduce((a, b) => a + b) / acc.length;
+  const harmonic = acc.length / acc.reduce((a, b) => a + 1 / Math.max(b, 1), 0);
+  return Math.round((mean + harmonic) / 2 * 10) / 10;
+}
+
+// lines[i] is the best line (with .alt, the second best) in the position after i moves.
+export function analyse(game, lines) {
+  const c = new Chess(game.startFen), first = c.turn(), moves = [], mistakes = [], drops = { w: [], b: [] };
+  const whiteToMove = i => (first === 'w') === (i % 2 === 0);
+  const evals = lines.map((l, i) => Math.round(whiteToMove(i) ? winPct(l.score) : 100 - winPct(l.score)));
+  const scores = lines.map((l, i) => whiteToMove(i) ? l.score : neg(l.score));
+  let prev = null;
+  game.moves.forEach((uci, i) => {
+    const fen = c.fen(), side = c.turn();
+    c.move(toMove(uci));
+    const r = classify(fen, uci, lines[i], lines[i + 1], prev, side !== game.side);
+    prev = r.cls;
+    drops[side].push(r.drop);
+    moves.push({ cls: r.cls, text: r.text, best: lines[i].pv[0] });
+    if (side === game.side && BAD.includes(r.cls))
+      mistakes.push({ grade: r.cls, type: r.type, text: r.text, drop: Math.round(r.drop), ply: i, fen, san: r.san, best: lines[i].pv[0] });
+  });
+  return { v: 2, evals, scores, moves, mistakes, accuracy: { w: accuracy(drops.w), b: accuracy(drops.b) }, best: lines.map(l => l.pv) };
+}
+
+export function commonest(games) {
+  const count = {};
+  for (const g of games) for (const m of g.analysis?.mistakes ?? []) if (m.type !== 'other') count[m.type] = (count[m.type] ?? 0) + 1;
+  return Object.entries(count).sort((a, b) => b[1] - a[1]);
+}
+
+export function newLevel(level, opponent, score) {
+  const expected = 1 / (1 + 10 ** ((opponent - level) / 400));
+  return Math.min(3000, Math.max(200, Math.round(level + 40 * (score - expected))));
+}
+
+const DAYS = [1, 3, 7, 21];
+export function schedule(puzzle, ok, now) {
+  if (!ok) return { ...puzzle, stage: 0, due: now };
+  const stage = puzzle.stage + 1;
+  return { ...puzzle, stage, due: now + DAYS[Math.min(puzzle.stage, 3)] * 864e5, done: stage > DAYS.length };
+}

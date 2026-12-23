@@ -1,0 +1,167 @@
+// Run in a browser (tests.html) or with: node tests.js
+import { Chess } from './vendor/chess.js';
+import * as C from './js/coach.js';
+import { splitPgn, parseGame, parseMany, fetchGames } from './js/importer.js';
+import { pickMove } from './js/engine.js';
+import { cleanState } from './js/state.js';
+
+const results = [];
+async function test(name, fn) {
+  try { await fn(); results.push([true, name]); } catch (e) { results.push([false, `${name}: ${e.message}`]); }
+}
+const eq = (a, b) => { if (JSON.stringify(a) !== JSON.stringify(b)) throw new Error(`got ${JSON.stringify(a)}, wanted ${JSON.stringify(b)}`); };
+const throws = async (fn, re) => { try { await fn(); } catch (e) { if (re.test(e.message)) return; throw e; } throw new Error('did not throw'); };
+const L = (score, ...pv) => ({ score: typeof score === 'object' ? score : { cp: score }, pv });
+
+await test('grading uses winning chances', () => {
+  eq(C.winPct({ cp: 0 }), 50);
+  eq([C.winPct({ mate: 2 }), C.winPct({ mate: -2 }), C.winPct({ mate: 0 })], [100, 0, 0]);
+  eq([9, 10, 20, 30].map(C.grade), ['good', 'inaccuracy', 'mistake', 'blunder']);
+  eq(C.grade(C.winPct({ cp: 1000 }) - C.winPct({ cp: 900 })), 'good');
+});
+
+// Each pattern: a true case and a lookalike.
+await test('hanging piece', () => {
+  const r = C.explain('4k3/8/8/3r4/8/8/4N3/4K3 w - - 0 1', 'e2c3', L(0, 'e2f4'), L(-900, 'd5d1'));
+  eq(r.type === 'hanging', false);
+  eq(C.explain('3rk3/8/8/8/8/8/4N3/6K1 w - - 0 1', 'e2d4', L(0, 'e2c3'), L(300, 'd8d4')).type, 'hanging');
+});
+await test('protected piece is not hanging', () =>
+  eq(C.tactic('3rk3/8/8/8/3N4/4P3/8/6K1 b - - 0 1', L(-300, 'd8d4', 'e3d4')), null));
+await test('recapture after an even trade is not called a loss', () =>
+  eq(C.explain('4k3/2p5/3n4/8/5B2/8/8/4K3 w - - 0 1', 'f4d6', L(50, 'e1e2'), L(0, 'c7d6')).type, 'other'));
+await test('losing exchange', () =>
+  eq(C.explain('4k3/4p3/8/8/8/4P3/5Q2/6K1 w - - 0 1', 'f2f6', L(800, 'f2g2'), L(500, 'e7f6')).type, 'hanging'));
+await test('losing exchange with a defender', () =>
+  eq(C.explain('4k3/4p3/8/6P1/8/8/5Q2/6K1 w - - 0 1', 'f2f6', L(800, 'f2g2'), L(500, 'e7f6', 'g5f6')).type, 'exchange'));
+await test('fork', () => {
+  const t = C.tactic('r3k3/ppp2ppp/8/3N4/8/8/5PPP/6K1 w - - 0 1', L(300, 'd5c7', 'e8d7', 'c7a8'));
+  eq(t.type, 'hanging'); // it also takes a free pawn, which is the first thing to see
+  const f = C.tactic('r3k3/pp3ppp/8/3N4/8/8/5PPP/6K1 w - - 0 1', L(500, 'd5c7', 'e8d7', 'c7a8'));
+  eq([f.type, f.targets], ['fork', ['r', 'k']]);
+});
+await test('capturable forker is not a fork', () =>
+  eq(C.tactic('r2bk3/pp3ppp/8/3N4/8/8/5PPP/6K1 w - - 0 1', L(-300, 'd5c7', 'd8c7')), null));
+await test('pin', () =>
+  eq(C.tactic('4k3/4n3/8/8/8/8/5PPP/R4K2 w - - 0 1', L(500, 'a1e1', 'e8d7', 'e1e7', 'd7e7')), null));
+await test('pin that wins the pinned piece', () =>
+  eq(C.tactic('4k3/4q3/8/8/8/8/5PPP/R4K2 w - - 0 1', L(500, 'a1e1', 'e8d7', 'e1e7', 'd7e7')).type, 'pin'));
+await test('missed mate, and not when mate remains', () => {
+  const fen = '6k1/5ppp/8/8/8/8/5PPP/3R2K1 w - - 0 1';
+  eq(C.explain(fen, 'g1f1', L({ mate: 1 }, 'd1d8'), L(-500, 'g7g6')).type, 'missedMate');
+  eq(C.solves('g1f1', L({ mate: 1 }, 'd1d8'), L({ mate: -2 }, 'g7g6')), true);
+  eq(C.solves('g1f1', L({ mate: 1 }, 'd1d8'), L(-1500, 'g7g6')), false);
+});
+await test('back-rank mate, and ordinary mate', () => {
+  eq(C.explain('3r2k1/5ppp/8/8/8/8/3R1PPP/6K1 w - - 0 1', 'd2a2', L(0, 'd2d8'), L({ mate: 1 }, 'd8d1')).type, 'backRank');
+  eq(C.explain('3r2k1/5ppp/8/8/8/7q/3R1P1P/7K w - - 0 1', 'd2a2', L(0, 'd2d8'), L({ mate: 1 }, 'h3f1')).type, 'allowedMate');
+});
+
+await test('puzzle schedule', () => {
+  let p = { stage: 0, due: 0 };
+  const days = [];
+  for (let i = 0; i < 4; i++) { p = C.schedule(p, true, 0); days.push(p.due / 864e5); }
+  eq(days, [1, 3, 7, 21]);
+  eq(p.done, false);
+  eq(C.schedule(p, true, 0).done, true);
+  eq(C.schedule(p, false, 5), { stage: 0, due: 5, done: false });
+});
+await test('level moves the right way and stays in range', () => {
+  eq(C.newLevel(800, 800, 1), 820);
+  eq(C.newLevel(800, 800, 0), 780);
+  eq(C.newLevel(200, 200, 0), 200);
+});
+await test('weaker opponents choose bad moves more often', () => {
+  const lines = [L(100, 'a'), L(0, 'b'), L(-300, 'c')];
+  const bad = opp => {
+    let seed = 1;
+    const rand = () => (seed = seed * 16807 % 2147483647) / 2147483647;
+    return Array.from({ length: 500 }, () => pickMove(lines, opp, rand)).filter(m => m === 'c').length;
+  };
+  if (!(bad(400) > bad(1300))) throw new Error('no difference');
+});
+
+const PGN = `[Event "A"]\n[White "Ann"]\n[Black "Bob"]\n[Result "1-0"]\n[UTCDate "2024.01.02"]\n[TimeControl "180+2"]\n\n1. e4 {[%clk 0:03:00]} 1... e5 {[%clk 0:02:59]} 2. Nf3 (2. f4 exf4 (2... d5)) 2... Nc6 $1 3. Bb5 1-0`;
+await test('PGN with clocks, variations and NAGs', () => {
+  const g = parseGame(PGN, 'bob');
+  eq(g.moves, ['e2e4', 'e7e5', 'g1f3', 'b8c6', 'f1b5']);
+  eq([g.side, g.date, g.speed], ['b', '2024-01-02', 'blitz']);
+  eq(parseGame(PGN, 'someone').side, null);
+});
+await test('many games, duplicates, variants and broken text', () => {
+  const other = PGN.replace('3. Bb5', '3. Bc4'), variant = `[Variant "Atomic"]\n${PGN}`, broken = '[Event "X"]\n\n1. e4 e5 2. Ke5 1-0';
+  const r = parseMany([PGN, other, PGN, variant, broken].join('\n\n'), 'Ann');
+  eq([r.games.length, r.skipped.length], [2, 3]);
+  eq(parseMany(PGN, 'Ann', r.games).games.length, 0);
+  eq(splitPgn('').length, 0);
+});
+await test('custom starting position', () => {
+  const fen = '4k3/8/8/8/8/8/4P3/4K3 w - - 0 1';
+  eq(parseGame(`[SetUp "1"]\n[FEN "${fen}"]\n\n1. e4 Kd7 *`).startFen, fen);
+});
+await test('bare moves without tags', () => eq(parseGame('1. e4 e5 2. Nf3').moves.length, 3));
+await test('site errors become clear messages', async () => {
+  const real = globalThis.fetch;
+  try {
+    for (const [status, re] of [[404, /no player/], [429, /slow down/], [500, /error \(500\)/]]) {
+      globalThis.fetch = async () => ({ ok: false, status });
+      await throws(() => fetchGames('lichess', 'someone'), re);
+    }
+    globalThis.fetch = async () => { throw new TypeError('x'); };
+    await throws(() => fetchGames('chesscom', 'someone'), /internet/);
+    await throws(() => fetchGames('lichess', '../x'), /username/);
+    globalThis.fetch = async u => ({ ok: true, status: 200, json: async () => u.endsWith('archives') ? { archives: ['m1', 'm2'] } : { games: [{ rules: 'chess', pgn: PGN }, { rules: 'crazyhouse', pgn: PGN }] } });
+    const r = parseMany(await fetchGames('chesscom', 'Ann'), 'Ann');
+    eq([r.games.length, r.skipped.length], [1, 3]);
+  } finally { globalThis.fetch = real; }
+});
+
+await test('damaged saves keep the good parts', () => {
+  const g = parseGame(PGN, 'ann');
+  const s = cleanState({ level: 'x', games: [{ ...g, id: '1' }, { id: '2', moves: ['e2e5'] }, null], puzzles: [{ fen: 'junk' }, { fen: g.startFen, stage: 1, due: 3 }], current: { moves: ['zz'] } });
+  eq([s.level, s.games.length, s.puzzles.length, s.current], [null, 1, 1, null]);
+  eq(cleanState(null).games, []);
+  eq(cleanState({ games: 5, puzzles: 'a', lessons: 3 }).puzzles, []);
+});
+await test('analysis only records your own mistakes', () => {
+  const g = { startFen: new Chess().fen(), side: 'b', moves: ['f2f3', 'e7e5', 'g2g4'] };
+  const r = C.analyse(g, [L(30, 'e2e4'), L(80, 'e7e5'), L(-80, 'e2e4'), L({ mate: 1 }, 'd8h4')]);
+  eq(r.mistakes, []);
+  eq([r.moves.length, r.moves[2].cls, r.scores[3], r.accuracy.b], [3, 'blunder', { mate: -1 }, 100]);
+  eq(r.evals[3], 0);
+  eq(C.analyse({ ...g, side: 'w' }, [L(30, 'e2e4'), L(80, 'e7e5'), L(-80, 'e2e4'), L({ mate: 1 }, 'd8h4')]).mistakes.at(-1).type, 'allowedMate');
+});
+
+await test('move labels', () => {
+  const start = new Chess().fen();
+  eq(C.classify(start, 'e2e4', { ...L(30, 'e2e4'), alt: L(25, 'd2d4') }, L(-30, 'e7e5'), null).cls, 'best');
+  eq(C.classify(start, 'd2d4', L(30, 'e2e4'), L(-25, 'd7d5'), null).cls, 'excellent');
+  eq(C.classify(start, 'g1h3', L(30, 'e2e4'), L(40, 'd7d5'), null).cls, 'good');
+  eq(C.classify(start, 'g1h3', L(30, 'e2e4'), L(100, 'd7d5'), null).cls, 'inaccuracy');
+  // Only move: the second best loses a lot.
+  eq(C.classify('6k1/5ppp/8/8/8/8/5PPP/3R2K1 w - - 0 1', 'd1d8', { ...L(300, 'd1d8'), alt: L(-200, 'g1f1') }, L({ mate: 0 }), null).cls, 'great');
+  // Same drop is a miss right after the opponent's mistake, a mistake otherwise.
+  const fen = '4k3/8/8/3r4/8/8/4N3/4K3 w - - 0 1';
+  eq(C.classify(fen, 'e1f1', L(300, 'e2c3'), L(-40, 'e8d7'), 'blunder').cls, 'miss');
+  eq(C.classify(fen, 'e1f1', L(300, 'e2c3'), L(-40, 'e8d7'), 'good').cls, 'mistake');
+});
+await test('brilliant needs a real sacrifice', () => {
+  // Greek gift: Bxh7+ gives a bishop for a pawn.
+  const fen = 'r1bq1rk1/pppn1ppp/4p3/3pP3/1b1P4/2NB1N2/PPP2PPP/R2QK2R w KQ - 0 8';
+  eq(C.classify(fen, 'd3h7', L(150, 'd3h7'), L(-160, 'g8h7'), null).cls, 'brilliant');
+  eq(C.classify(fen, 'd3h7', L(150, 'd3h7'), L(200, 'g8h7'), null).cls === 'brilliant', false);
+  // Taking a pawn with a guarded bishop is no sacrifice.
+  eq(C.classify('r1bqk2r/pppp1ppp/2n2n2/2b1p1N1/2B1P3/8/PPPP1PPP/RNBQK2R w KQkq - 6 5', 'c4f7', L(150, 'c4f7'), L(-160, 'e8e7'), null).cls, 'best');
+});
+await test('accuracy', () => {
+  eq(C.accuracy([]), null);
+  eq(C.accuracy([0, 0, 0]), 100);
+  if (!(C.accuracy([0, 0, 40]) < C.accuracy([0, 10, 10]))) throw new Error('one blunder should cost more than two small slips');
+});
+await test('explanations about the opponent say they', () =>
+  eq(C.explain('3rk3/8/8/8/8/8/4N3/6K1 w - - 0 1', 'e2d4', L(0, 'e2c3'), L(300, 'd8d4'), true).text.startsWith('After Nd4, the knight they just moved'), true));
+
+const failed = results.filter(r => !r[0]);
+const text = [...results.map(([ok, n]) => `${ok ? 'ok  ' : 'FAIL'} ${n}`), `${results.length - failed.length}/${results.length} passed`].join('\n');
+if (typeof document !== 'undefined') document.querySelector('pre').textContent = text;
+else { console.log(text); process.exitCode = failed.length ? 1 : 0; }
