@@ -5,6 +5,7 @@ import { splitPgn, parseGame, parseMany, fetchGames } from './js/importer.js';
 import { analyseAll, pickMove } from './js/engine.js';
 import { OPENINGS, steps } from './js/openings.js';
 import { cleanState } from './js/state.js';
+import { choose, parse } from './js/tactics.js';
 
 const results = [];
 async function test(name, fn) {
@@ -142,6 +143,15 @@ await test('several engines share a review, and a broken helper loses nothing', 
   eq(seen.at(-1), 11);
   eq((await analyseAll(fens, [ok, async () => { throw new Error('no memory'); }])).join(''), 'ABCDEFGHIJK');
   await throws(() => analyseAll(fens, [async () => { throw new Error('dead'); }]), /dead/);
+});
+await test('puzzles are legal, and match your level without repeats', async () => {
+  const text = typeof process === 'object' ? (await import('node:fs')).readFileSync(new URL('./puzzles.txt', import.meta.url), 'utf8') : await (await fetch('puzzles.txt')).text();
+  const all = parse(text);
+  eq(new Set(all.map(p => p.id)).size, all.length);
+  for (const p of all) { const c = new Chess(p.fen); for (const m of p.moves) c.move(C.toMove(m)); }
+  const p = choose(all, 900, [], () => 0.99);
+  eq([Math.abs(p.rating - 900) < 60, choose(all, 900, all.filter(x => x !== p).map(x => x.id), () => 0.5), choose(all, 900, all.map(x => x.id))], [true, p, undefined]);
+  eq(cleanState({ tactics: { level: 'x', done: ['a', 3] } }).tactics, { level: null, done: ['a'] });
 });
 await test('analysis only records your own mistakes', () => {
   const g = { startFen: new Chess().fen(), side: 'b', moves: ['f2f3', 'e7e5', 'g2g4'] };

@@ -35,8 +35,8 @@ export function createEngine(port) {
 
   return {
     // The best line; with multipv 2 it also carries the second best as .alt.
-    async analyse(fen, signal, multipv = 1, limit = '') {
-      const { lines } = await search({ startFen: fen, go: `depth 14${limit}`, signal, options: { MultiPV: multipv } });
+    async analyse(fen, signal, multipv = 1, go = 'depth 14') {
+      const { lines } = await search({ startFen: fen, go, signal, options: { MultiPV: multipv } });
       if (!lines[0]) throw new Error('The chess engine gave no answer for this position.');
       return { ...lines[0], alt: lines[1] };
     },

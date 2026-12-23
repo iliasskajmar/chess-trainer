@@ -1,4 +1,4 @@
-// Lessons and starter puzzles are data. Goals: find (one good move), mate, promote, draw.
+// Lessons are data. Goals: find (one good move), mate, promote, draw.
 export const LESSONS = [
   { id: 'captures', title: 'Safe captures', level: 'Beginner', intro: 'Before you take, count: what do I win, and what can they take back?', steps: [
     { goal: 'find', fen: 'r3k3/ppp2ppp/8/3n4/8/8/PPP2PPP/3RK3 w - - 0 1', text: 'One black piece has no protection. Take it.' },
@@ -24,13 +24,4 @@ export const LESSONS = [
       why: 'The rook on the sixth rank keeps the white king out. A passive rook on the back rank loses.' },
     { goal: 'draw', moves: 10, fen: '4k3/R7/1r2P3/3K4/8/8/8/8 b - - 0 1', text: 'White pushed the pawn to the sixth rank, so the king has nowhere to hide from checks. Give checks from behind and hold for ten moves.' },
   ] },
-];
-
-export const STARTERS = [
-  '6k1/5ppp/8/8/8/8/5PPP/3R2K1 w - - 0 1',
-  '6rk/6pp/8/6N1/8/8/6PP/6K1 w - - 0 1',
-  '4q3/8/8/4k3/8/8/5PPP/R5K1 w - - 0 1',
-  '1r2k3/p4ppp/8/8/8/2Q5/5PPP/6K1 w - - 0 1',
-  'r5k1/5ppp/8/8/4n3/8/5PPP/R2Q2K1 w - - 0 1',
-  '2r3k1/5ppp/8/3N4/8/8/5PPP/6K1 w - - 0 1',
 ];

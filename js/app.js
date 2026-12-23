@@ -3,14 +3,26 @@ import { Board, badgeHtml, pieceSvg } from './board.js';
 import * as coach from './coach.js';
 import { analyseAll, createEngine } from './engine.js';
 import { fetchGames, parseMany } from './importer.js';
-import { LESSONS, STARTERS } from './lessons.js';
+import { LESSONS } from './lessons.js';
 import { OPENINGS, steps } from './openings.js';
 import { isMuted, playMove, playSignal, setMuted } from './sound.js';
 import { cleanState, load, save } from './state.js';
+import { choose, loadTactics } from './tactics.js';
 
 const { toMove, winPct } = coach;
 const newWorker = () => new Worker('vendor/stockfish-19-lite-single.js');
 const engine = createEngine(newWorker());
+
+// Reviews use a lighter search. On a 44-move game it agreed with depth 14 on every good and bad move.
+const cores = navigator.hardwareConcurrency || 2, quickLook = (e, fen, signal) => e.analyse(fen, signal, 2, 'depth 12 movetime 500');
+// Games played here are analysed on a second engine while you play, so their review is nearly ready at the end.
+const studied = new Map();
+let student;
+function study(fen) {
+  if (cores < 4) return;
+  student ??= createEngine(newWorker());
+  quickLook(student, fen).then(line => studied.set(fen, line), () => {}); // the review fills any gap
+}
 const main = document.querySelector('main'), toastEl = document.querySelector('#toast');
 let S = load(), leave = new AbortController();
 
@@ -137,7 +149,7 @@ function home() {
   const unreviewed = S.games.filter(g => !g.analysis && g.side), last = S.games[0], weak = coach.commonest(S.games.filter(g => g.analysis))[0];
   const hour = new Date().getHours(), greet = hour < 5 ? 'Late game tonight' : hour < 12 ? 'Good morning' : hour < 18 ? 'Good afternoon' : 'Good evening';
   const next = S.current ? ['Your game is waiting. Pick up where you left off.', 'Continue game', () => go('play')]
-    : due ? [`${due} puzzle${due > 1 ? 's' : ''} from your own games ${due > 1 ? 'are' : 'is'} ready.`, 'Solve puzzles', () => go('puzzles')]
+    : due ? [`${due} puzzle${due > 1 ? 's' : ''} you missed before ${due > 1 ? 'are' : 'is'} ready to repeat.`, 'Solve puzzles', () => go('puzzles')]
     : unreviewed.length ? [`${unreviewed.length} game${unreviewed.length > 1 ? 's have' : ' has'} not been reviewed yet.`, 'Review now', () => go('review', unreviewed[0].id)]
     : ['Play a game, then review it to see what to work on.', 'Play a game', () => go('play')];
 
@@ -169,9 +181,9 @@ function home() {
     : entry('last-game', 'Last game', h('p', { className: 'muted' }, 'No games yet. Play one, or import your games from another site.'), button('Import games', () => go('import'), 'small'));
 
   const mastered = S.puzzles.filter(p => p.done).length;
-  const puzzleRow = entry('puzzles-tile', 'Puzzles', [h('p', {}, h('span', { className: 'acc' }, String(due)), ' ready now'),
-    h('p', { className: 'small muted' }, `${S.solved} solved, ${mastered} mastered${S.streak > 1 ? `, streak of ${S.streak}` : ''}`)],
-    button(due ? 'Start' : 'Practise anyway', () => go('puzzles'), 'small'));
+  const puzzleRow = entry('puzzles-tile', 'Puzzles', [h('p', {}, h('span', { className: 'acc' }, String(due)), ' to repeat'),
+    h('p', { className: 'small muted' }, `Puzzle level ${puzzleLevel()}, ${S.solved} solved, ${mastered} mastered${S.streak > 1 ? `, streak of ${S.streak}` : ''}`)],
+    button('Solve puzzles', () => go('puzzles'), 'small'));
 
   const focusRow = weak
     ? entry('focus', 'What to work on', [h('p', { className: 'focus-name' }, coach.LABEL[weak[0]] ?? weak[0]), h('p', { className: 'small muted' }, `Your most common mistake: ${weak[1]} time${weak[1] > 1 ? 's' : ''} in reviewed games.`)], button('Practise it', () => go('puzzles'), 'small'))
@@ -226,6 +238,8 @@ function setup() {
     e.preventDefault();
     const d = new FormData(form), pick = d.get('side');
     S.coach = d.has('coach');
+    studied.clear();
+    study(DEFAULT_POSITION);
     S.current = { startFen: DEFAULT_POSITION, moves: [], side: pick === 'r' ? (Math.random() < 0.5 ? 'w' : 'b') : pick, opp: +d.get('opp'), assisted: false };
     keep(); go('play');
   };
@@ -252,7 +266,7 @@ async function playGame(signal) {
     moves.replaceChildren(...moveRows(chess.history(), cur.startFen.split(' ')[1] === 'b', undefined, moveNo(cur.startFen)));
     moves.parentElement.scrollTop = 1e6;
   }
-  function push(uci) { const m = chess.move(toMove(uci)); cur.moves.push(uci); keep(); draw(m); }
+  function push(uci) { const m = chess.move(toMove(uci)); cur.moves.push(uci); keep(); draw(m); study(chess.fen()); }
   const mine = () => chess.turn() === cur.side;
 
   async function turn() {
@@ -462,10 +476,10 @@ async function analyseGame(game, signal, heading = 'Analysing your game') {
   };
   progress(0);
   // Half the processor, at most six engines, so the computer stays usable.
-  const helpers = Array.from({ length: Math.min(6, Math.floor((navigator.hardwareConcurrency || 2) / 2)) - 1 }, newWorker);
+  const helpers = Array.from({ length: Math.max(0, Math.min(6, Math.floor(cores / 2)) - 1) }, newWorker);
   let lines;
   try {
-    lines = await analyseAll(fens, [engine, ...helpers.map(createEngine)].map(e => fen => e.analyse(fen, signal, 2, ' movetime 1500')), progress);
+    lines = await analyseAll(fens, [engine, ...helpers.map(createEngine)].map(e => async fen => studied.get(fen) ?? quickLook(e, fen, signal)), progress);
   } finally { for (const w of helpers) w.terminate(); }
   game.analysis = coach.analyse(game, lines);
   game.analysis.best = game.analysis.best.map(pv => pv.slice(0, 8));
@@ -671,28 +685,105 @@ async function tryMove(fen, uci, signal) {
 
 // ---------- Puzzles ----------
 
-function puzzles(signal) {
-  for (const fen of S.puzzles.length ? [] : STARTERS) S.puzzles.push({ fen, type: '', stage: 0, due: 0, done: false });
+const puzzleLevel = () => S.tactics.level ?? Math.min(2500, Math.max(400, S.level ?? 800));
+
+// Your own mistakes that are due come first, then new puzzles at your level.
+async function puzzles(signal) {
   const now = Date.now(), due = S.puzzles.filter(p => !p.done && p.due <= now).sort((a, b) => a.due - b.due);
   if (!due.length) {
-    const next = Math.min(...S.puzzles.filter(p => !p.done).map(p => p.due));
-    main.append(h('section', { className: 'welcome' }, h('h1', {}, 'All caught up'),
-      h('p', { className: 'lead' }, Number.isFinite(next) ? `Your next puzzle comes back on ${new Date(next).toLocaleDateString()}. Spacing them out is what makes them stick.` : 'You have mastered every puzzle.'),
-      h('p', {}, 'Review more games to add puzzles from your own mistakes.'), h('div', { className: 'row' }, button('Play a game', () => go('play'), 'primary'), button('Import games', () => go('import')))));
+    const all = await loadTactics();
+    signal.throwIfAborted();
+    const z = choose(all, puzzleLevel(), S.tactics.done);
+    if (z) return tactic(signal, z);
+    main.append(h('section', { className: 'welcome' }, h('h1', {}, 'All solved'), h('p', { className: 'lead' }, 'You have solved every puzzle. Review more games to add puzzles from your own mistakes.'), button('Play a game', () => go('play'), 'primary')));
     return;
   }
   const p = due[0], next = button('Next puzzle', () => {
     if (p.due <= now) { p.due = Date.now(); keep(); } // skipped: goes to the back of the queue
     go('puzzles');
   }, 'small');
-  const top = h('div', { className: 'plate quiet puzzle-top' }, h('strong', {}, p.type ? 'From one of your games' : 'Starter puzzle'),
-    h('span', { className: 'muted small' }, `${due.length} to do · streak ${S.streak}`));
+  const top = h('div', { className: 'plate quiet puzzle-top' }, h('strong', {}, p.type ? 'From one of your games' : 'A puzzle you missed'),
+    h('span', { className: 'muted small' }, `${due.length} to repeat · streak ${S.streak}`));
   exercise(signal, {
     fen: p.fen, title: 'Puzzle', top, done: next,
-    prompt: p.type ? `You went wrong in this position before. ${coach.LABEL[p.type] ? `The theme: ${coach.LABEL[p.type].toLowerCase()}.` : ''} Find the best move.` : 'Find the best move.',
+    prompt: `You went wrong in this position before. ${coach.LABEL[p.type] ? `The theme: ${coach.LABEL[p.type].toLowerCase()}.` : ''} Find the best move.`,
     onResult: ok => { Object.assign(p, coach.schedule(p, ok, Date.now())); S.streak = ok ? S.streak + 1 : 0; if (ok) S.solved++; keep(); },
     onFixed: () => { p.due = Date.now() + 864e5; keep(); }, // solved after a miss: back tomorrow, not today
   });
+}
+
+// A puzzle with a known solution, often several moves long.
+async function tactic(signal, z) {
+  const c = new Chess(z.fen), side = c.turn() === 'w' ? 'b' : 'w', talk = coachBubble(), level = puzzleLevel();
+  const board = new Board({ flipped: side === 'b', onMove: guard(onMove) });
+  const pause = async ms => { await new Promise(r => setTimeout(r, ms)); signal.throwIfAborted(); };
+  const reveal = button('Show answer', guard(showAnswer), 'small'), next = button('Next puzzle', () => go('puzzles'), 'small');
+  let i = 0, start, scored = false, change = '';
+  arena(board, { top: h('div', { className: 'plate quiet puzzle-top' }, h('strong', {}, 'Puzzle'), h('span', { className: 'muted small' }, `Your puzzle level ${level} · streak ${S.streak}`)),
+    bottom: h('div', { className: 'plate quiet' }, h('span', { className: `to-move ${side}` }), h('span', {}, `You play ${side === 'w' ? 'White' : 'Black'}`)),
+    panel: [h('div', { className: 'panel-head' }, h('h1', {}, 'Puzzle')), talk, h('div', { className: 'row' }, reveal, next)] });
+
+  function play(uci, badge) {
+    const m = c.move(toMove(uci));
+    i++;
+    board.show(c.fen(), { last: uci, badge: badge && { sq: uci.slice(2, 4), cls: badge } });
+    playMove(m);
+  }
+  // Only the first try counts for the level.
+  function score(ok) {
+    if (scored) return;
+    scored = true;
+    S.tactics.level = coach.newLevel(level, z.rating, ok ? 1 : 0);
+    S.tactics.done.push(z.id);
+    S.streak = ok ? S.streak + 1 : 0;
+    if (ok) S.solved++;
+    else if (!S.puzzles.some(p => p.fen === start)) S.puzzles.push({ fen: start, type: '', stage: 0, due: Date.now() + 864e5, done: false });
+    const diff = S.tactics.level - level;
+    change = `Your puzzle level: ${S.tactics.level} (${diff >= 0 ? '+' : ''}${diff}).${ok ? '' : ' This one comes back tomorrow.'}`;
+    keep();
+  }
+  function ready(...text) { talk.say(...text); board.movable = true; reveal.disabled = false; }
+  function finish(good) {
+    reveal.hidden = true;
+    next.classList.add('primary');
+    if (good) { playSignal('good'); board.el.classList.add('right'); }
+    talk.say(h('p', { className: good ? 'verdict best' : 'verdict' }, good ? html('span', '', badgeHtml('excellent')) : null, good ? 'Correct.' : 'That was the answer.'),
+      h('p', {}, `${z.kind}. Puzzle rating ${z.rating}.`), h('p', { className: 'muted small' }, change));
+  }
+  async function onMove(uci) {
+    reveal.disabled = true;
+    const after = new Chess(c.fen());
+    after.move(toMove(uci));
+    if (uci !== z.moves[i] && !after.isCheckmate()) { // any checkmate is right
+      score(false);
+      playSignal('bad');
+      board.show(after.fen(), { last: uci, badge: { sq: uci.slice(2, 4), cls: 'miss' } });
+      talk.say(h('p', { className: 'verdict mistake' }, `${after.history().at(-1)} is not it.`), h('p', {}, 'Try again.'));
+      await pause(1000);
+      board.show(c.fen(), { last: z.moves[i - 1] });
+      return ready(h('p', { className: 'verdict mistake' }, `${after.history().at(-1)} is not it.`), h('p', {}, 'Try again.'));
+    }
+    play(uci, 'excellent');
+    if (c.isCheckmate() || i >= z.moves.length) { score(true); return finish(true); }
+    talk.say(h('p', { className: 'verdict best' }, html('span', '', badgeHtml('excellent')), 'Good.'));
+    await pause(600);
+    play(z.moves[i]);
+    ready(h('p', {}, 'Good. Now find the next move.'));
+  }
+  async function showAnswer() {
+    score(false);
+    board.movable = false; reveal.hidden = true;
+    while (i < z.moves.length) { play(z.moves[i]); await pause(700); }
+    finish(false);
+  }
+
+  board.show(c.fen(), {}, false);
+  reveal.disabled = true;
+  talk.say(h('p', {}, 'Watch the last move.'));
+  await pause(600);
+  play(z.moves[0]);
+  start = c.fen();
+  ready(h('p', {}, 'Your turn. Find the best move.'));
 }
 
 // ---------- Lessons ----------

@@ -3,6 +3,9 @@ import { Chess, validateFen } from '../vendor/chess.js';
 import { toMove } from './coach.js';
 
 const KEY = 'chess-trainer';
+// Six practice puzzles that every player used to start with. They are dropped now that there are thousands.
+const OLD_STARTERS = new Set(['6k1/5ppp/8/8/8/8/5PPP/3R2K1 w - - 0 1', '6rk/6pp/8/6N1/8/8/6PP/6K1 w - - 0 1', '4q3/8/8/4k3/8/8/5PPP/R5K1 w - - 0 1',
+  '1r2k3/p4ppp/8/8/8/2Q5/5PPP/6K1 w - - 0 1', 'r5k1/5ppp/8/8/4n3/8/5PPP/R2Q2K1 w - - 0 1', '2r3k1/5ppp/8/3N4/8/8/5PPP/6K1 w - - 0 1']);
 const str = v => typeof v === 'string' ? v : '';
 const num = v => Number.isFinite(v) ? v : null;
 const arr = v => Array.isArray(v) ? v : [];
@@ -29,13 +32,14 @@ export function cleanState(raw) {
     level: num(s.level), coach: s.coach !== false, solved: num(s.solved) ?? 0, streak: num(s.streak) ?? 0,
     history: arr(s.history).filter(x => x && num(x.t) !== null && num(x.level) !== null).slice(-50),
     lessons: arr(s.lessons).filter(x => typeof x === 'string'),
+    tactics: { level: num(s.tactics?.level), done: arr(s.tactics?.done).filter(x => typeof x === 'string') },
     openings: arr(s.openings).filter(x => typeof x === 'string'),
     games: arr(s.games).filter(g => g && str(g.id) && Array.isArray(g.moves) && playable(g)).map(g => ({
       id: g.id, white: str(g.white), black: str(g.black), whiteElo: num(g.whiteElo), blackElo: num(g.blackElo),
       result: str(g.result), date: str(g.date), speed: str(g.speed), opening: str(g.opening), side: side(g.side),
       url: /^https:\/\//.test(str(g.url)) ? g.url : null, startFen: g.startFen, moves: g.moves, analysis: goodAnalysis(g.analysis, g),
     })),
-    puzzles: arr(s.puzzles).filter(p => p && validateFen(str(p.fen)).ok && Number.isInteger(p.stage) && p.stage >= 0 && num(p.due) !== null)
+    puzzles: arr(s.puzzles).filter(p => p && !OLD_STARTERS.has(p.fen) && validateFen(str(p.fen)).ok && Number.isInteger(p.stage) && p.stage >= 0 && num(p.due) !== null)
       .map(p => ({ fen: p.fen, type: str(p.type), stage: p.stage, due: p.due, done: p.done === true })),
     current: c && Array.isArray(c.moves) && side(c.side) && num(c.opp) && playable(c)
       ? { startFen: c.startFen, moves: c.moves, side: c.side, opp: c.opp, assisted: c.assisted === true } : null,
