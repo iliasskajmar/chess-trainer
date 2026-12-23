@@ -1,13 +1,48 @@
-# Chess Trainer
+# ♞ Chess Trainer
 
-Play, see why you went wrong, practise that mistake, play again. Runs in the browser; progress stays in that browser.
+**Play a game, see why you went wrong, practise that mistake, play again.**
 
-    python3 -m http.server 8000 --bind 127.0.0.1
+## ▶ [Play it now in your browser](https://iliasskajmar.github.io/chess-trainer/)
 
-Then open http://localhost:8000. Internet is only needed to import games from Chess.com or Lichess.
+Free, with nothing to install and no account. It works on computers and phones.
 
-Tests: open http://localhost:8000/tests.html, or run `node tests.js`.
+[![A reviewed game: the coach explains that the queen sacrifice Qb8+ starts a forced checkmate](screenshot.jpg)](https://iliasskajmar.github.io/chess-trainer/)
 
-To add a lesson or starter puzzle, edit `js/lessons.js`.
+## What you can do
 
-Uses [chess.js](https://github.com/jhlywa/chess.js) 1.4.0 (BSD-2-Clause) and [Stockfish.js](https://github.com/nmrugg/stockfish.js) 19.0.2 lite (GPL-3.0). Licences are in `vendor/`. This app is released under [GPL-3.0](LICENSE).
+- **Play** against a bot that matches your level. It can warn you before a serious mistake.
+- **Review** your game move by move, from brilliant to blunder, with a short explanation of what went wrong.
+- **Solve puzzles** made from your own mistakes.
+- **Learn** with short lessons: safe captures, basic checkmates, forks and pins, and key endgames.
+- **Import** your games from Chess.com, Lichess or a PGN file.
+
+Your progress is saved only in your browser. Use **Download backup** at the bottom of the page to keep a copy.
+
+## Run it on your computer
+
+```bash
+git clone https://github.com/iliasskajmar/chess-trainer.git
+cd chess-trainer
+python3 -m http.server 8000 --bind 127.0.0.1
+```
+
+Then open http://localhost:8000. You only need internet to import games.
+
+To run the tests, use `node tests.js` or open http://localhost:8000/tests.html.
+
+## How it is built
+
+Plain HTML, CSS and JavaScript, with no framework and no server. The chess engine runs inside your browser.
+
+| File | What it does |
+|---|---|
+| `index.html`, `style.css` | The page and its look |
+| `js/app.js` | The screens: play, review, puzzles, lessons, import |
+| `js/coach.js` | Grades each move and explains mistakes |
+| `js/engine.js` | Talks to the Stockfish chess engine |
+| `js/lessons.js` | Lessons and starter puzzles: edit this file to add your own |
+
+## Licence
+
+Released under [GPL-3.0](LICENSE). It uses [chess.js](https://github.com/jhlywa/chess.js) 1.4.0 (BSD-2-Clause) and
+[Stockfish.js](https://github.com/nmrugg/stockfish.js) 19.0.2 lite (GPL-3.0). Their licences are in `vendor/`.
