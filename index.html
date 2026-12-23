@@ -11,7 +11,7 @@
 <link rel="stylesheet" href="style.css">
 <script type="module">
   // Browsers keep files for ten minutes, so after an update they could mix old and new ones. Ask for changes first.
-  const files = ['style.css?latest', ...['app', 'board', 'coach', 'engine', 'importer', 'lessons', 'openings', 'sound', 'state', 'tactics'].map(f => `js/${f}.js`)];
+  const files = ['style.css?latest', ...['app', 'board', 'coach', 'engine', 'importer', 'lessons', 'names', 'openings', 'sound', 'state', 'tactics'].map(f => `js/${f}.js`)];
   await Promise.allSettled(files.map(f => fetch(f, { cache: 'no-cache', signal: AbortSignal.timeout(4000) }).then(r => r.arrayBuffer())));
   // Added, not swapped, so the page keeps its look if this one cannot load.
   document.head.append(Object.assign(document.createElement('link'), { rel: 'stylesheet', href: 'style.css?latest' }));

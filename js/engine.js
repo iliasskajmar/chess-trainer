@@ -40,6 +40,12 @@ export function createEngine(port) {
       if (!lines[0]) throw new Error('The chess engine gave no answer for this position.');
       return { ...lines[0], alt: lines[1] };
     },
+    // The four best moves, best first.
+    async choices(fen, signal) {
+      const { lines } = await search({ startFen: fen, go: 'depth 14 movetime 1200', signal, options: { MultiPV: 4 } });
+      if (!lines[0]) throw new Error('The chess engine gave no answer for this position.');
+      return lines;
+    },
     async opponentMove({ startFen, moves, opp, signal }) {
       if (opp >= 1320)
         return (await search({ startFen, moves, go: 'movetime 300', signal, options: { UCI_LimitStrength: true, UCI_Elo: Math.min(opp, 3190) } })).best;

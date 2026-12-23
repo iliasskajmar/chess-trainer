@@ -14,7 +14,8 @@ Free, with nothing to install and no account. It works on computers and phones.
 - **Review** your game move by move, from brilliant to blunder, with a short explanation of what went wrong.
 - **Solve puzzles** at your level: 3,000, plus the ones you get wrong and your own mistakes.
 - **Learn** with short lessons: safe captures, basic checkmates, forks and pins, and key endgames.
-- **Openings**: 12 openings and 29 lines, with the reason for each move, then from memory.
+- **Openings**: 12 openings and 29 lines, with the reason for each move, then from memory. Star your favorites to keep them at the top, and use "What if" to pick any reply and see your best answer.
+- **Pre-moves**: line up your next move while the bot is thinking.
 - **Import** your games from Chess.com, Lichess or a PGN file.
 
 Your progress is saved only in your browser. Use **Download backup** at the bottom of the page to keep a copy.
@@ -42,6 +43,7 @@ Plain HTML, CSS and JavaScript, with no framework and no server. The chess engin
 | `js/coach.js` | Grades each move and explains mistakes |
 | `js/engine.js` | Talks to the Stockfish chess engine |
 | `js/openings.js` | The opening lines: edit this file to add your own |
+| `js/names.js` | The opening names shown as you play |
 | `js/tactics.js`, `puzzles.txt` | Picks puzzles at your level |
 | `js/lessons.js` | Lessons: edit this file to add your own |
 

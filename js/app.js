@@ -4,6 +4,7 @@ import * as coach from './coach.js';
 import { analyseAll, createEngine } from './engine.js';
 import { fetchGames, parseMany } from './importer.js';
 import { LESSONS } from './lessons.js';
+import { openingName, place } from './names.js';
 import { OPENINGS, steps } from './openings.js';
 import { isMuted, playMove, playSignal, setMuted } from './sound.js';
 import { cleanState, load, save } from './state.js';
@@ -257,6 +258,7 @@ async function playGame(signal) {
   const stage = arena(board, { top: them, bottom: me, panel: [talk, h('div', { className: 'sheet-wrap' }, moves), h('div', { className: 'actions' }, hint, back, flip, resign)] }).querySelector('.stage');
   const swap = () => { const [a, b] = board.flipped === (cur.side === 'b') ? [them, me] : [me, them]; stage.prepend(a); stage.append(b); };
   let before = null, hintStep = 0, hintList = null;
+  board.premover = cur.side;
 
   function draw(m) {
     board.show(chess.fen(), { last: cur.moves.at(-1) });
@@ -272,17 +274,20 @@ async function playGame(signal) {
   async function turn() {
     if (chess.isGameOver()) return finish();
     const yours = mine();
+    board.premover = cur.side;
     hint.disabled = !yours; back.disabled = !yours || cur.moves.length < 2;
     hintStep = 0; hintList = null; before = null;
     if (yours) {
       if (!talk.dataset.keep) talk.say(h('p', {}, chess.isCheck() ? 'Your move. You are in check.' : cur.moves.length ? 'Your move.' : 'Your move. Good luck.'));
       delete talk.dataset.keep;
+      const early = board.takePremove();
       board.movable = true;
       if (S.coach) { before = engine.analyse(chess.fen(), signal); before.catch(() => {}); }
+      if (early && chess.moves({ verbose: true }).some(m => m.from + m.to + (m.promotion ?? '') === early)) { board.movable = false; return onMove(early); }
       return;
     }
     talk.say(h('p', { className: 'thinking' }, 'Thinking', h('span', { className: 'dots' })));
-    const [reply] = await Promise.all([engine.opponentMove({ ...cur, signal }), new Promise(r => setTimeout(r, 350))]);
+    const [reply] = await Promise.all([engine.opponentMove({ ...cur, signal }), new Promise(r => setTimeout(r, 700))]);
     push(reply);
     return turn();
   }
@@ -295,6 +300,8 @@ async function playGame(signal) {
       const j = coach.judge(fen, uci, await thinking, await engine.analyse(chess.fen(), signal));
       if (j.grade === 'blunder') {
         playSignal('warn');
+        board.takePremove();
+        board.premover = null; // decide about this move first
         board.show(chess.fen(), { last: uci, badge: { sq: uci.slice(2, 4), cls: 'blunder' } });
         // The warning names the problem; the better move stays hidden until the player asks or the review.
         const hidden = ['other', 'missedCapture', 'fork', 'pin'].includes(j.type) && /^(You|Better)/.test(j.text);
@@ -338,7 +345,8 @@ async function playGame(signal) {
     if (!cur.assisted && cur.moves.length) { S.level = coach.newLevel(S.level, cur.opp, score); S.history.push({ t: Date.now(), level: S.level }); }
     if (cur.moves.length) S.games.unshift(game);
     S.current = null; keep();
-    board.movable = false;
+    board.takePremove();
+    board.movable = false; board.premover = null;
     for (const b of [hint, back, resign]) b.disabled = true;
     playSignal(score === 1 ? 'win' : 'end');
     const how = !chess.isGameOver() ? 'You resigned.' : chess.isCheckmate() ? 'Checkmate.' : chess.isStalemate() ? 'Stalemate.' : chess.isThreefoldRepetition() ? 'The same position came up three times.' : chess.isInsufficientMaterial() ? 'Neither side has enough pieces left to checkmate.' : chess.isDrawByFiftyMoves() ? 'Fifty moves passed without a capture or pawn move.' : '';
@@ -857,37 +865,124 @@ function playOut(signal, s, title, prompt, advance, top) {
 const lineId = (o, l) => `${o.id}/${l.name}`;
 
 function openings(signal, arg) {
-  if (arg) return openingLine(signal, arg);
-  main.append(h('div', { className: 'import-head' }, h('h1', {}, 'Openings'), h('p', { className: 'lead' }, 'Learn the first moves and the reason for each one, then play them from memory.')));
-  for (const [side, title] of [['w', 'Play as White'], ['b', 'Play as Black']])
-    main.append(h('h2', { className: 'lesson-level' }, title), h('ul', { className: 'lessons' }, OPENINGS.filter(o => o.side === side).map(o => {
+  if (arg) return arg.moves ? whatIf(signal, arg) : openingLine(signal, arg);
+  main.append(h('div', { className: 'import-head' }, h('h1', {}, 'Openings'), h('p', { className: 'lead' }, 'Learn the first moves and the reason for each one, then play them from memory. Tap the star to keep an opening at the top.')));
+  const fav = o => S.favorites.includes(o.id);
+  for (const [title, list] of [['Your favorites', OPENINGS.filter(fav)], ['Play as White', OPENINGS.filter(o => o.side === 'w' && !fav(o))], ['Play as Black', OPENINGS.filter(o => o.side === 'b' && !fav(o))]])
+    if (list.length) main.append(h('h2', { className: 'lesson-level' }, title), h('ul', { className: 'lessons' }, list.map(o => {
       const known = o.lines.filter(l => S.openings.includes(lineId(o, l))).length, all = known === o.lines.length;
       const c = new Chess();
       for (const s of steps(o, o.lines[0]).slice(0, 6)) c.move(s.san);
       const next = o.lines.findIndex(l => !S.openings.includes(lineId(o, l)));
+      const star = h('button', { type: 'button', className: 'star', textContent: fav(o) ? '★' : '☆', title: fav(o) ? 'Remove from favorites' : 'Add to favorites', onclick: () => {
+        S.favorites = fav(o) ? S.favorites.filter(x => x !== o.id) : [...S.favorites, o.id];
+        keep(); go('openings');
+      } });
+      star.setAttribute('aria-label', `${o.name}: favorite`);
+      star.setAttribute('aria-pressed', fav(o));
       return h('li', {}, h('button', { type: 'button', className: all ? 'done' : '', onclick: () => go('openings', { o, n: Math.max(0, next) }) },
-        miniBoard(c.fen(), side === 'b'), h('span', { className: 'l-text' }, h('strong', {}, o.name), h('span', {}, o.idea),
-          h('small', {}, all ? 'All lines learned' : `${known} of ${o.lines.length} line${o.lines.length > 1 ? 's' : ''} learned`))));
+        miniBoard(c.fen(), o.side === 'b'), h('span', { className: 'l-text' }, h('strong', {}, o.name), h('span', {}, o.idea),
+          h('small', {}, fav(o) ? `You play ${o.side === 'w' ? 'White' : 'Black'}. ` : '', all ? 'All lines learned' : `${known} of ${o.lines.length} line${o.lines.length > 1 ? 's' : ''} learned`))), star);
     })));
+}
+
+// "What if they play that?": the player picks the opponent's moves and gets the best answer to each.
+function whatIf(signal, { o, moves }) {
+  const c = new Chess(), talk = coachBubble(), sheet = h('ol', { className: 'sheet' }), title = h('strong'), options = h('div', { className: 'row' });
+  const them = o.side === 'w' ? 'Black' : 'White', lines = new Map(), book = new Map();
+  for (const m of moves) c.move(m);
+  // Everything this opening's lines know, by position.
+  for (const l of o.lines) {
+    const b = new Chess();
+    for (const s of steps(o, l)) { const k = place(b.fen()); book.set(k, [...(book.get(k) ?? []).filter(x => x.san !== s.san), s]); b.move(s.san); }
+  }
+  const board = new Board({ flipped: o.side === 'b', onMove: played });
+  const back = button('Take back', () => { c.undo(); if (c.turn() === o.side && c.history().length) c.undo(); before = null; turn(); }, 'small');
+  arena(board, { top: h('div', { className: 'plate quiet' }, title, h('span', { className: 'muted small' }, 'What if?')),
+    bottom: h('div', { className: 'plate quiet' }, h('span', { className: `to-move ${o.side}` }), h('span', {}, `You play ${o.side === 'w' ? 'White' : 'Black'}`)),
+    panel: [h('div', { className: 'panel-head' }, h('h1', {}, o.name)), talk, options, h('div', { className: 'sheet-wrap' }, sheet),
+      h('div', { className: 'row' }, back, button('Start over', () => { c.reset(); before = null; turn(); }, 'small'), button('Back to the lines', () => go('openings', { o, n: 0 }), 'small'))] });
+  let before = null, thinking = new AbortController();
+
+  const uciOf = san => { const m = new Chess(c.fen()).move(san); return m.from + m.to + (m.promotion ?? ''); };
+  // Four lines, so the same look also gives the opponent's likely moves.
+  async function look(fen, stop) {
+    if (!lines.has(fen)) lines.set(fen, await engine.choices(fen, stop));
+    return lines.get(fen);
+  }
+  function played(uci) {
+    before = { fen: c.fen(), uci, mine: c.turn() === o.side };
+    playMove(c.move(toMove(uci)));
+    turn();
+  }
+  const turn = guard(async () => {
+    thinking.abort();
+    thinking = new AbortController();
+    const stop = AbortSignal.any([signal, thinking.signal]), fen = c.fen(), last = c.history({ verbose: true }).at(-1), mine = c.turn() === o.side, was = before;
+    const mark = { last: last && last.from + last.to };
+    title.textContent = openingName(c.history()) || o.name;
+    sheet.replaceChildren(...moveRows(c.history()));
+    sheet.parentElement.scrollTop = 1e6;
+    back.disabled = !last;
+    options.replaceChildren();
+    board.show(fen, mark);
+    if (c.isGameOver()) return talk.say(h('p', { className: 'verdict' }, c.isCheckmate() ? (mine ? 'That is checkmate. They win.' : 'Checkmate. You win.') : 'The game is a draw.'));
+    board.movable = true;
+    const said = [], known = book.get(place(fen)) ?? [];
+    const say = (...text) => talk.say(...said, ...text);
+    const ask = () => say(h('p', { className: 'hint-step' }, `What does ${them} play?`), h('p', {}, 'Move a piece on the board, or pick one of these.'));
+    const pick = sans => options.replaceChildren(...sans.map(san => button(san, () => played(uciOf(san)), 'small')));
+    if (mine) say(h('p', { className: 'thinking' }, 'Finding your best move', h('span', { className: 'dots' })));
+    else { ask(); pick(known.map(x => x.san)); }
+
+    const now = await look(fen, stop);
+    let answer = () => { ask(); pick([...new Set([...known.map(x => x.san), ...now.map(l => new Chess(fen).move(toMove(l.pv[0])).san)])].slice(0, 6)); };
+    if (mine) {
+      // The lines you learn stay the advice; outside them it is the engine's move.
+      const b = known[0], uci = b ? uciOf(b.san) : now[0].pv[0], san = new Chess(fen).move(toMove(uci)).san, win = winPct(now[0].score);
+      const state = win >= 80 ? 'You are winning.' : win >= 60 ? 'You are better.' : win >= 40 ? 'The game is about equal.' : win >= 20 ? 'You are a little worse.' : 'You are in trouble.';
+      answer = () => {
+        say(h('p', { className: 'hint-step' }, `Your best move: ${san}`), h('p', {}, b?.why || coach.reason(fen, now[0])), h('p', { className: 'muted small' }, state));
+        options.replaceChildren(button(`Play ${san}`, () => played(uci), 'primary small'));
+      };
+      board.show(fen, { ...mark, arrows: [[uci, 'hint']] });
+    }
+    answer();
+    if (!was) return;
+    // Say what the last move was worth.
+    const first = (await look(was.fen, stop))[0], j = coach.judge(was.fen, was.uci, first, now[0]), san = c.history().at(-1);
+    if (was.mine && j.drop >= 10) said.push(h('p', { className: 'muted' }, `${san} is ${j.grade === 'inaccuracy' ? 'an inaccuracy' : `a ${j.grade}`}. ${j.text}`));
+    else if (was.mine) said.push(h('p', { className: 'muted' }, `${san} is a good move.`));
+    else if (j.drop >= 10) said.push(h('p', { className: 'muted' }, `${san} is ${j.grade === 'inaccuracy' ? 'not the best move' : `a ${j.grade}`} by ${them}. Use it.`));
+    else return;
+    answer();
+  });
+  turn();
 }
 
 // First with an arrow and the reason for each move, then from memory.
 async function openingLine(signal, { o, n, memory = false }) {
-  const line = o.lines[n], list = steps(o, line), c = new Chess(), talk = coachBubble(), moves = h('ol', { className: 'sheet' });
+  const line = o.lines[n], list = steps(o, line), c = new Chess(), talk = coachBubble(), moves = h('ol', { className: 'sheet' }), title = h('strong', {}, o.name);
   const board = new Board({ flipped: o.side === 'b', onMove: guard(onMove) });
   const tabs = h('div', { className: 'row' }, o.lines.map((l, i) => { const b = button(`${S.openings.includes(lineId(o, l)) ? '✓ ' : ''}${l.name}`, () => go('openings', { o, n: i }), 'small'); b.setAttribute('aria-pressed', i === n); return b; }));
+  const other = button('What if they play something else?', () => {
+    const sans = c.history();
+    if (mine() && sans.length) sans.pop(); // back to the opponent's choice
+    go('openings', { o, moves: sans });
+  }, 'small');
   const show = button('Show the move', () => { slips++; hinted = true; ask(); }, 'small'), end = h('div', { className: 'row' });
   let slips = 0, hinted = false;
   show.hidden = !memory;
-  arena(board, { top: h('div', { className: 'plate quiet' }, h('strong', {}, line.name), h('span', { className: 'muted small' }, memory ? 'From memory' : 'Learning')),
+  arena(board, { top: h('div', { className: 'plate quiet' }, title, h('span', { className: 'muted small' }, memory ? 'From memory' : 'Learning')),
     bottom: h('div', { className: 'plate quiet' }, h('span', { className: `to-move ${o.side}` }), h('span', {}, `You play ${o.side === 'w' ? 'White' : 'Black'}`)),
-    panel: [h('div', { className: 'panel-head' }, h('h1', {}, o.name)), o.lines.length > 1 ? tabs : null, talk, h('div', { className: 'sheet-wrap' }, moves), h('div', { className: 'row' }, show, button('Start over', () => go('openings', { o, n, memory }), 'small'), button('All openings', () => go('openings'), 'small')), end] });
+    panel: [h('div', { className: 'panel-head' }, h('h1', {}, o.name)), o.lines.length > 1 ? tabs : null, talk, h('div', { className: 'sheet-wrap' }, moves), other, h('div', { className: 'row' }, show, button('Start over', () => go('openings', { o, n, memory }), 'small'), button('All openings', () => go('openings'), 'small')), end] });
 
   const at = () => c.history().length, mine = () => c.turn() === o.side, uciOf = san => { const m = new Chess(c.fen()).move(san); return m.from + m.to + (m.promotion ?? ''); };
   function play(san) {
     const m = c.move(san);
     board.show(c.fen(), { last: m.from + m.to });
     playMove(m);
+    title.textContent = openingName(c.history()) || o.name;
     moves.replaceChildren(...moveRows(c.history()));
     moves.parentElement.scrollTop = 1e6;
   }

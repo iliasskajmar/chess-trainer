@@ -5,6 +5,7 @@ import { splitPgn, parseGame, parseMany, fetchGames } from './js/importer.js';
 import { analyseAll, pickMove } from './js/engine.js';
 import { OPENINGS, steps } from './js/openings.js';
 import { cleanState } from './js/state.js';
+import { openingName } from './js/names.js';
 import { choose, parse } from './js/tactics.js';
 
 const results = [];
@@ -152,6 +153,19 @@ await test('puzzles are legal, and match your level without repeats', async () =
   const p = choose(all, 900, [], () => 0.99);
   eq([Math.abs(p.rating - 900) < 60, choose(all, 900, all.filter(x => x !== p).map(x => x.id), () => 0.5), choose(all, 900, all.map(x => x.id))], [true, p, undefined]);
   eq(cleanState({ tactics: { level: 'x', done: ['a', 3] } }).tactics, { level: null, done: ['a'] });
+});
+await test('opening names follow the position, not the move order', () => {
+  eq(openingName([]), '');
+  eq(openingName(['e4', 'c5', 'Nf3', 'd6', 'd4', 'cxd4', 'Nxd4', 'Nf6', 'Nc3', 'a6', 'Be2', 'e5']), 'Najdorf: Opocensky Variation');
+  eq(openingName(['c4', 'e6', 'd4', 'd5']), "Queen's Gambit Declined");
+  for (const o of OPENINGS) for (const l of o.lines) if (!openingName(steps(o, l).map(s => s.san))) throw new Error(`no name for ${o.id}`);
+});
+await test('reasons fit the move', () => {
+  const why = (fen, uci) => C.reason(fen, L(20, uci));
+  eq(why('r1bqkb1r/pppp1ppp/2n2n2/4p3/2B1P3/5N2/PPPP1PPP/RNBQK2R w KQkq - 4 4', 'e1g1'), 'Your king is safe and a rook joins the game.');
+  eq(why(new Chess().fen(), 'e2e4'), 'It fights for the centre.');
+  eq(why(new Chess().fen(), 'g1f3'), 'It brings out a knight.');
+  eq(why('rnb1kbnr/ppp1pppp/8/3q4/8/8/PPPP1PPP/RNBQKBNR w KQkq - 0 3', 'b1c3'), 'It attacks the queen on d5.');
 });
 await test('analysis only records your own mistakes', () => {
   const g = { startFen: new Chess().fen(), side: 'b', moves: ['f2f3', 'e7e5', 'g2g4'] };

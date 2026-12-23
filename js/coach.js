@@ -187,9 +187,7 @@ function sacrifice(fen, uci) {
   return exchange(c, m.to) - (m.captured ? VALUE[m.captured] : 0) >= 2;
 }
 
-function praise(fen, uci, san, before, after, cls, bestSan) {
-  const t = tactic(fen, { score: neg(after.score), pv: [uci, ...after.pv] });
-  const why = !t ? '' : {
+const idea = t => !t ? '' : {
     mate: () => 'It starts a forced checkmate.',
     hanging: () => `It wins the ${NAME[t.piece]} on ${t.square}, which nothing protected.`,
     exchange: () => `It wins material in the exchange on ${t.square}.`,
@@ -197,6 +195,27 @@ function praise(fen, uci, san, before, after, cls, bestSan) {
     pin: () => `It pins the ${NAME[t.target.type]} on ${t.target.square} to the ${NAME[t.target.behind]}.`,
     material: () => 'It starts a sequence that wins material.',
   }[t.type]();
+
+// Why the first move of a good line makes sense, in one sentence.
+export function reason(fen, line) {
+  const won = idea(tactic(fen, line));
+  if (won) return won;
+  const c = new Chess(fen), foe = c.turn() === 'w' ? 'b' : 'w', check = c.isCheck(), from = line.pv[0].slice(0, 2);
+  const chased = c.attackers(from, foe).some(s => VALUE[c.get(s).type] < VALUE[c.get(from).type]);
+  const m = c.move(toMove(line.pv[0])), name = NAME[m.piece];
+  if (m.isKingsideCastle() || m.isQueensideCastle()) return 'Your king is safe and a rook joins the game.';
+  if (check) return 'It gets you out of check.';
+  if (m.captured) return `It takes the ${NAME[m.captured]} on ${m.to}.`;
+  const hit = c.board().flat().find(p => p && p.color === foe && p.type !== 'k' && VALUE[p.type] > VALUE[m.piece] && c.attackers(p.square, m.color).includes(m.to));
+  if (hit) return `It attacks the ${NAME[hit.type]} on ${hit.square}.`;
+  if (chased) return `Your ${name} was under attack.`;
+  if ('nb'.includes(m.piece) && m.from[1] === (m.color === 'w' ? '1' : '8')) return `It brings out a ${name}.`;
+  if (m.piece === 'p' && 'cdef'.includes(m.to[0]) && '45'.includes(m.to[1])) return 'It fights for the centre.';
+  return 'It keeps your position healthy.';
+}
+
+function praise(fen, uci, san, before, after, cls, bestSan) {
+  const why = idea(tactic(fen, { score: neg(after.score), pv: [uci, ...after.pv] }));
   const head = {
     brilliant: `${san} is brilliant: the piece can be taken, but the sacrifice pays off.`,
     great: `${san} is the only good move here.`,

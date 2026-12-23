@@ -17,11 +17,26 @@ export const badgeHtml = cls => `<span class="badge ${cls}" aria-hidden="true">$
 
 const dist = (a, b) => Math.abs(a.charCodeAt(0) - b.charCodeAt(0)) + Math.abs(a[1] - b[1]);
 
+// Where a piece could go once the opponent has moved, whatever stands in the way now.
+export function reach(type, color, from) {
+  const x = from.charCodeAt(0) - 97, y = +from[1], up = color === 'w' ? 1 : -1, home = color === 'w' ? 1 : 8, out = [];
+  for (let i = 0; i < 8; i++) for (let r = 1; r <= 8; r++) {
+    const dx = i - x, dy = r - y, ax = Math.abs(dx), ay = Math.abs(dy), diagonal = ax === ay, straight = !dx || !dy;
+    const ok = {
+      p: dy === up && ax <= 1 || !dx && dy === 2 * up && y === home + up, n: ax * ay === 2, b: diagonal, r: straight, q: diagonal || straight,
+      k: Math.max(ax, ay) === 1 || from === `e${home}` && !dy && ax === 2,
+    }[type];
+    if (ok && (dx || dy)) out.push('abcdefgh'[i] + r);
+  }
+  return out;
+}
+
 // One board for every screen. Pieces live in their own layer so moves can slide.
 // Set `onMove` and `movable` to accept moves: onMove(uci).
+// Set `premover` to a colour to let that player line up a move while the board is not movable.
 export class Board {
   constructor({ flipped = false, onMove = () => {} } = {}) {
-    this.flipped = flipped; this.onMove = onMove; this.movable = false; this.chess = new Chess(); this.selected = null; this.focus = 'a1';
+    this.flipped = flipped; this.onMove = onMove; this.movable = false; this.chess = new Chess(); this.selected = null; this.focus = 'a1'; this.premover = null; this.premove = null;
     this.pieces = new Map(); // square -> element
     this.el = document.createElement('div');
     this.el.className = 'board-frame';
@@ -64,6 +79,7 @@ export class Board {
     })), this.layer, this.over, this.ink);
     this.#ink();
     for (const [sq, el] of this.pieces) this.#place(el, sq);
+    this.#ahead();
   }
 
   #place(el, sq, dx = 0, dy = 0) {
@@ -74,7 +90,9 @@ export class Board {
   // Draws a position. Pieces that moved slide; captured ones fade; new ones appear.
   show(fen, opts = {}, animate = true) {
     if (fen !== this.chess.fen() && this.drawn.size) { this.drawn.clear(); this.#ink(); }
-    this.chess = new Chess(fen); this.opts = opts; this.selected = null;
+    this.chess = new Chess(fen); this.opts = opts;
+    // A piece picked up during the opponent's turn stays picked up when they move.
+    if (!this.premover || this.chess.get(this.selected ?? 'a1')?.color !== this.premover) this.selected = null;
     const want = new Map(this.chess.board().flat().filter(Boolean).map(p => [p.square, p.color + p.type]));
     const old = this.pieces, next = new Map(), spare = [];
     for (const [sq, el] of old) want.get(sq) === el.dataset.p ? next.set(sq, el) : spare.push([sq, el]);
@@ -110,10 +128,31 @@ export class Board {
     }
     if (!animate) requestAnimationFrame(() => next.forEach(el => el.classList.remove('instant')));
     this.pieces = next;
+    this.#ahead();
     this.#marks();
   }
 
-  #targets() { return this.selected ? this.chess.moves({ square: this.selected, verbose: true }) : []; }
+  #targets() {
+    if (!this.selected) return [];
+    if (this.movable || !this.premover) return this.chess.moves({ square: this.selected, verbose: true });
+    const p = this.chess.get(this.selected);
+    return p ? reach(p.type, p.color, this.selected).map(to => ({ to })) : [];
+  }
+
+  // Shows the lined-up piece on its new square.
+  #ahead() {
+    const el = this.premove && this.pieces.get(this.premove.slice(0, 2));
+    if (el) { el.classList.add('ahead'); this.#place(el, this.premove.slice(2, 4)); }
+  }
+
+  // Hands over the lined-up move, if any, and puts the piece back until it is really played.
+  takePremove() {
+    const uci = this.premove, el = uci && this.pieces.get(uci.slice(0, 2));
+    this.premove = null;
+    if (el) { el.classList.remove('ahead'); this.#place(el, uci.slice(0, 2)); }
+    if (uci) this.#marks();
+    return uci;
+  }
 
   #marks() {
     const { last, arrows = [], badge } = this.opts ?? {};
@@ -126,6 +165,7 @@ export class Board {
       b.classList.toggle('take', targets.has(sq) && !!p);
       b.classList.toggle('last', !!last && (last.slice(0, 2) === sq || last.slice(2, 4) === sq));
       b.classList.toggle('check', sq === check);
+      b.classList.toggle('premove', !!this.premove && (this.premove.slice(0, 2) === sq || this.premove.slice(2, 4) === sq));
       b.setAttribute('aria-label', `${sq}${p ? `, ${p.color === 'w' ? 'white' : 'black'} ${NAME[p.type]}` : ''}${targets.has(sq) ? ', can move here' : ''}`);
       sq === this.selected ? b.setAttribute('aria-pressed', 'true') : b.removeAttribute('aria-pressed');
     }
@@ -164,6 +204,7 @@ export class Board {
   }
 
   #draw(e) {
+    if (this.premove) { this.takePremove(); return; } // right-click cancels a pre-move
     const from = e.target.closest('[data-sq]')?.dataset.sq;
     if (!from) return;
     const at = ev => document.elementsFromPoint(ev.clientX, ev.clientY).find(el => el.dataset?.sq && this.grid.contains(el))?.dataset.sq;
@@ -177,10 +218,20 @@ export class Board {
     for (const [n, f] of [['pointermove', move], ['pointerup', end], ['pointercancel', end]]) addEventListener(n, f);
   }
 
+  #mover() { return this.movable ? this.chess.turn() : this.premover; }
+
   async #tap(sq) {
-    if (!sq || !this.movable) return;
+    if (!sq || !this.movable && !this.premover) return;
     this.focus = sq;
+    this.takePremove();
     const moves = this.#targets().filter(m => m.to === sq);
+    if (moves.length && !this.movable) {
+      const { type } = this.chess.get(this.selected);
+      this.premove = this.selected + sq + (type === 'p' && '18'.includes(sq[1]) ? 'q' : ''); // always a queen, there is no time to ask
+      this.selected = null;
+      this.#ahead();
+      return this.#marks();
+    }
     if (moves.length) {
       const from = this.selected;
       this.selected = null;
@@ -189,7 +240,7 @@ export class Board {
       this.movable = false;
       return this.onMove(from + sq + promotion);
     }
-    const own = this.chess.get(sq)?.color === this.chess.turn();
+    const own = this.chess.get(sq)?.color === this.#mover();
     this.selected = own && this.selected !== sq ? sq : null;
     this.#marks();
   }
@@ -208,9 +259,10 @@ export class Board {
 
   #down(e) {
     const sq = e.target.closest('[data-sq]')?.dataset.sq;
-    if (!sq || !this.movable || e.button) return;
-    const wasSelected = this.selected === sq, own = this.chess.get(sq)?.color === this.chess.turn();
+    if (!sq || !this.movable && !this.premover || e.button) return;
+    const wasSelected = this.selected === sq, own = this.chess.get(sq)?.color === this.#mover();
     if (!own) return this.#tap(sq);
+    if (!wasSelected) this.selected = null; // a click on another own piece picks that one
     if (!wasSelected) this.#tap(sq);
     const piece = this.pieces.get(sq);
     let moved = false;
