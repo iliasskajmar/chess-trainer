@@ -73,18 +73,18 @@ async function get(url, site, signal, accept) {
 }
 
 // Recent public games as PGN text.
-export async function fetchGames(site, username, signal) {
+export async function fetchGames(site, username, signal, max = 30) {
   const user = username.trim();
   if (!/^[\w-]{2,30}$/.test(user)) throw new Error('That does not look like a username.');
   if (site === 'lichess')
-    return (await get(`https://lichess.org/api/games/user/${user}?max=30&opening=true&clocks=false&evals=false`, 'Lichess', signal, 'application/x-chess-pgn')).text();
+    return (await get(`https://lichess.org/api/games/user/${user}?max=${max}&opening=true&clocks=false&evals=false`, 'Lichess', signal, 'application/x-chess-pgn')).text();
   const base = `https://api.chess.com/pub/player/${user.toLowerCase()}/games/archives`;
   const months = (await (await get(base, 'Chess.com', signal, 'application/json')).json()).archives.reverse();
   let games = [];
-  for (const url of months.slice(0, 3)) {
+  for (const url of months.slice(0, max > 30 ? 12 : 3)) {
     const month = (await (await get(url, 'Chess.com', signal, 'application/json')).json()).games.reverse();
     games = games.concat(month.filter(g => g.pgn).map(g => g.rules === 'chess' ? g.pgn : `[Variant "${g.rules}"]\n${g.pgn}`));
-    if (games.length >= 30) break;
+    if (games.length >= max) break;
   }
-  return games.slice(0, 30).join('\n\n');
+  return games.slice(0, max).join('\n\n');
 }

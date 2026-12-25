@@ -8,7 +8,7 @@ import { openingName, place } from './names.js';
 import { OPENINGS, steps } from './openings.js';
 import { isMuted, playMove, playSignal, setMuted } from './sound.js';
 import { cleanState, load, save } from './state.js';
-import { choose, loadTactics } from './tactics.js';
+import { choose, forSpot, loadTactics, SPOTS } from './tactics.js';
 
 const { toMove, winPct } = coach;
 const newWorker = () => new Worker('vendor/stockfish-19-lite-single.js');
@@ -52,7 +52,7 @@ const guard = fn => async (...args) => {
   try { await fn(...args); } catch (e) { if (e.name !== 'AbortError') { console.error(e); toast(e.message, 'bad'); } }
 };
 
-const SCREENS = { home, play, import: importScreen, review, puzzles, lessons, openings };
+const SCREENS = { home, play, import: importScreen, review, puzzles, weak, lessons, openings };
 function go(name, arg) {
   leave.abort();
   leave = new AbortController();
@@ -147,7 +147,7 @@ function coachBubble() {
 function home() {
   if (S.level === null) return welcome();
   const now = Date.now(), due = S.puzzles.filter(p => !p.done && p.due <= now).length;
-  const unreviewed = S.games.filter(g => !g.analysis && g.side), last = S.games[0], weak = coach.commonest(S.games.filter(g => g.analysis))[0];
+  const unreviewed = S.games.filter(g => !g.analysis && g.side), last = S.games[0], weak = coach.weakSpots(S.games).themes[0];
   const hour = new Date().getHours(), greet = hour < 5 ? 'Late game tonight' : hour < 12 ? 'Good morning' : hour < 18 ? 'Good afternoon' : 'Good evening';
   const next = S.current ? ['Your game is waiting. Pick up where you left off.', 'Continue game', () => go('play')]
     : due ? [`${due} puzzle${due > 1 ? 's' : ''} you missed before ${due > 1 ? 'are' : 'is'} ready to repeat.`, 'Solve puzzles', () => go('puzzles')]
@@ -187,8 +187,8 @@ function home() {
     button('Solve puzzles', () => go('puzzles'), 'small'));
 
   const focusRow = weak
-    ? entry('focus', 'What to work on', [h('p', { className: 'focus-name' }, coach.LABEL[weak[0]] ?? weak[0]), h('p', { className: 'small muted' }, `Your most common mistake: ${weak[1]} time${weak[1] > 1 ? 's' : ''} in reviewed games.`)], button('Practise it', () => go('puzzles'), 'small'))
-    : entry('focus', 'What to work on', h('p', { className: 'muted small' }, 'Review a few games and this shows the mistake that costs you most.'));
+    ? entry('focus', 'What to work on', [h('p', { className: 'focus-name' }, coach.LABEL[weak.id]), h('p', { className: 'small muted' }, `It costs you most: ${times(weak.count)} in reviewed games.`)], button('See weak spots', () => go('weak'), 'small'))
+    : entry('focus', 'What to work on', h('p', { className: 'muted small' }, 'Bring in your games to see the mistakes that cost you most.'), button('Find them', () => go('weak'), 'small'));
 
   const nextLesson = LESSONS.find(l => !S.lessons.includes(l.id));
   const lessonRow = entry('lesson-tile', 'Lessons', h('div', { className: 'lesson-line' }, html('div', 'ring', ring(S.lessons.length / LESSONS.length, `${S.lessons.length}/${LESSONS.length}`)),
@@ -456,11 +456,11 @@ function finalFen(g) { const c = new Chess(g.startFen); for (const m of g.moves)
 
 async function review(signal, arg) {
   if (Array.isArray(arg)) return reviewMany(signal, arg);
-  const game = S.games.find(g => g.id === arg);
+  const game = S.games.find(g => g.id === (arg?.id ?? arg));
   if (!game) return gameList();
   if (!game.side) return askSide(game);
   if (!game.analysis) await analyseGame(game, signal);
-  reviewGame(game, signal);
+  reviewGame(game, signal, arg?.at);
 }
 
 function askSide(game) {
@@ -470,12 +470,11 @@ function askSide(game) {
 }
 
 // Shows the game flicking past on the board while the engine works through it.
-async function analyseGame(game, signal, heading = 'Analysing your game') {
+async function analyseGame(game, signal, heading = 'Analysing your game', stop = button('Cancel', () => go('review'), 'small')) {
   const c = new Chess(game.startFen), fens = [c.fen(), ...game.moves.map(m => { c.move(toMove(m)); return c.fen(); })];
   const board = new Board({ flipped: game.side === 'b' }), bar = h('div', { className: 'meter' }, h('span'));
   const count = h('p', { className: 'muted' });
-  main.replaceChildren(h('section', { className: 'analysing' }, board.el, h('div', {}, h('h1', {}, heading), h('p', { className: 'lead' }, versus(game)), bar, count,
-    button('Cancel', () => go('review'), 'small'))));
+  main.replaceChildren(h('section', { className: 'analysing' }, board.el, h('div', {}, h('h1', {}, heading), h('p', { className: 'lead' }, versus(game)), bar, count, stop)));
   const progress = n => {
     const i = Math.min(n, fens.length - 1);
     board.show(fens[i], { last: game.moves[i - 1] });
@@ -503,12 +502,12 @@ async function reviewMany(signal, ids) {
 }
 
 function gameList() {
-  const done = S.games.filter(g => g.analysis), waiting = S.games.filter(g => !g.analysis && g.side), top = coach.commonest(done);
+  const done = S.games.filter(g => g.analysis), waiting = S.games.filter(g => !g.analysis && g.side), top = coach.weakSpots(done).themes;
   main.append(h('div', { className: 'import-head' }, h('h1', {}, 'Your games'),
     h('p', { className: 'lead' }, S.games.length ? 'Open a game to see every move rated and explained.' : 'No games yet. Play one here, or bring in your games from another site.')));
   if (!S.games.length) { main.append(h('div', { className: 'row' }, button('Play a game', () => go('play'), 'primary'), button('Import games', () => go('import')))); return; }
   if (top.length) main.append(h('section', { className: 'tile weak' }, h('h2', {}, `What costs you most in ${done.length} reviewed game${done.length > 1 ? 's' : ''}`),
-    h('ol', {}, top.slice(0, 3).map(([t, n]) => h('li', {}, h('strong', {}, coach.LABEL[t] ?? t), h('span', {}, `${n} time${n > 1 ? 's' : ''}`)))), button('Practise these', () => go('puzzles'), 'primary small')));
+    h('ol', {}, top.slice(0, 3).map(t => h('li', {}, h('strong', {}, coach.LABEL[t.id]), h('span', {}, times(t.count))))), button('See your weak spots', () => go('weak'), 'primary small')));
   if (waiting.length > 1) main.append(button(`Review all ${waiting.length} waiting games`, () => go('review', waiting.map(g => g.id)), 'small'));
   main.append(h('ul', { className: 'games' }, S.games.map(g => {
     const acc = g.analysis?.accuracy[g.side];
@@ -528,7 +527,7 @@ function evalText(score) {
   return `${v > 0 ? '+' : ''}${v.toFixed(1)}`;
 }
 
-function reviewGame(game, signal) {
+function reviewGame(game, signal, start) {
   const c = new Chess(game.startFen), black = c.turn() === 'b', fens = [c.fen()], ms = [];
   const sans = game.moves.map(m => { const mv = c.move(toMove(m)); ms.push(mv); fens.push(c.fen()); return mv.san; });
   const A = game.analysis, me = game.side, opp = me === 'w' ? 'b' : 'w';
@@ -721,7 +720,8 @@ function reviewGame(game, signal) {
     if (views.moves.hidden) view('moves');
     to();
   }, { signal });
-  show(0);
+  show(start ?? 0);
+  if (start) view('moves');
 }
 
 // ---------- Exercises: one position, one good move ----------
@@ -777,27 +777,106 @@ async function tryMove(fen, uci, signal) {
   return { before, after, ok: coach.solves(uci, before, after) };
 }
 
+// ---------- Weak spots ----------
+
+const times = n => `${n} time${n > 1 ? 's' : ''}`;
+
+// Checks games one by one and keeps each as soon as it is done, so stopping loses nothing.
+async function checkGames(signal, games) {
+  const stop = button('Stop and see what you have', () => go('weak'), 'small');
+  for (const [i, g] of games.entries()) {
+    const heading = games.length > 1 ? `Checking game ${i + 1} of ${games.length}` : 'Checking your game';
+    await analyseGame(g, signal, heading, stop);
+    if (!S.games.includes(g)) { S.games.splice(i, 0, g); keep(); }
+  }
+  go('weak');
+}
+
+function weak(signal) {
+  const w = coach.weakSpots(S.games), waiting = S.games.filter(g => !g.analysis && g.side), top = w.themes[0];
+  const most = top?.count > 1 && `You lose most to ${SPOTS[top.id].say}`, worst = w.weakest && `play worst in the ${w.weakest.id}`;
+  main.append(h('div', { className: 'import-head' }, h('h1', {}, 'Your weak spots'),
+    h('p', { className: 'lead' }, !w.games ? 'Bring in your games. The coach finds the mistakes that cost you most, then gives you puzzles on exactly those.'
+      : most && worst ? `${most}, and you ${worst}.` : most ? `${most}.` : worst ? `You ${worst}.` : 'No clear weak spot yet. More games will show it.')));
+  if (!w.games) return main.append(findGames(signal));
+
+  const practise = (id, text = 'Practise') => button(text, () => go('puzzles', { id, n: 0 }), 'primary small');
+  const moment = m => {
+    const g = S.games.find(x => x.id === m.game);
+    return button(`${moveNo(m.fen)}${g.side === 'w' ? '.' : '...'} ${m.san} against ${opponent(g)}`, () => go('review', { id: g.id, at: m.ply + 1 }), 'link');
+  };
+  main.append(h('p', { className: 'muted small' }, `From ${w.games} reviewed game${w.games > 1 ? 's' : ''}.${w.games < 5 ? ' With more games this gets more reliable.' : ''}`),
+    h('div', { className: 'spots' },
+      w.themes.length || w.other ? h('section', { className: 'tile' }, h('h2', {}, 'What costs you most'), h('ol', {}, w.themes.slice(0, 5).map(t => {
+        const bar = h('div', { className: 'meter' }, h('span'));
+        bar.firstChild.style.width = `${t.cost / top.cost * 100}%`;
+        return h('li', {}, h('div', { className: 'spot-head' }, h('div', {}, h('h3', {}, coach.LABEL[t.id]), h('span', { className: 'muted small' }, times(t.count))), practise(t.id)),
+          bar, h('p', { className: 'small' }, SPOTS[t.id].tip), h('div', { className: 'spot-moments small' }, h('span', { className: 'muted' }, 'See it: '), t.moments.map(moment)));
+      }), w.other ? h('li', {}, h('h3', {}, 'Other mistakes'), h('p', { className: 'small' }, `${times(w.other.count)} there was a better move, without one clear reason.`), h('div', { className: 'spot-moments small' }, h('span', { className: 'muted' }, 'See it: '), w.other.moments.map(moment))) : null)) : null,
+      h('div', {}, h('section', { className: 'tile' }, h('h2', {}, 'Each part of the game'), h('div', { className: 'phases' }, w.phases.map(p =>
+        h('div', { className: `acc-card${p === w.weakest ? ' me' : ''}` }, h('small', {}, p.id[0].toUpperCase() + p.id.slice(1)), h('strong', {}, p.accuracy === null ? '–' : String(p.accuracy)), h('small', {}, p.accuracy === null ? 'too few moves' : 'accuracy'),
+          p.id === 'opening' ? button('Learn', () => go('openings'), 'small') : practise(p.id))))),
+        waiting.length ? h('section', { className: 'tile' }, h('p', {}, `${waiting.length} of your games ${waiting.length > 1 ? 'are' : 'is'} not checked yet.`), button(waiting.length > 1 ? 'Check them' : 'Check it', guard(() => checkGames(signal, waiting)), 'small')) : null,
+        findGames(signal))));
+}
+
+// Username first, then how many games to check.
+function findGames(signal) {
+  const box = h('section', { className: 'tile find' }), tabs = h('div', { className: 'tabs', role: 'tablist' }), sites = { chesscom: 'Chess.com', lichess: 'Lichess' };
+  const name = h('input', { name: 'user', autocomplete: 'off', autocapitalize: 'none', spellcheck: false, required: true, placeholder: 'Your username', value: S.account.user });
+  let site = S.account.site;
+  const mark = () => { for (const b of tabs.children) b.setAttribute('aria-selected', b.textContent === sites[site]); };
+  for (const [key, label] of Object.entries(sites)) tabs.append(h('button', { type: 'button', role: 'tab', textContent: label, onclick: () => { site = key; mark(); } }));
+  mark();
+  const submit = h('button', { className: 'primary' }, 'Find my games'), form = h('form', { className: 'import-form' }, h('label', { className: 'field' }, h('span', {}, 'Username'), name),
+    h('p', { className: 'small muted' }, 'Finds your latest public games. No password needed. Your username is sent only to that site.'),
+    h('div', { className: 'row' }, submit, button('I have a PGN file', () => go('import'), 'link')));
+  form.onsubmit = guard(async e => {
+    e.preventDefault();
+    submit.disabled = true; submit.textContent = 'Finding games…';
+    try {
+      const { games } = parseMany(await fetchGames(site, name.value, signal, 100), name.value, S.games);
+      const ready = games.filter(g => g.side && g.moves.length >= 10); // shorter ones were abandoned
+      S.account = { site, user: name.value.trim() }; keep();
+      if (!ready.length) return toast('No new games found.', 'bad');
+      const start = n => guard(() => checkGames(signal, ready.slice(0, n).map(g => ({ ...g, id: newId(), analysis: null }))));
+      box.replaceChildren(h('h2', {}, `${ready.length} new game${ready.length > 1 ? 's' : ''} found`), h('p', {}, 'How many should the coach check?'),
+        h('div', { className: 'row' }, [5, 10, 20, 50].filter(n => n < ready.length).map(n => button(String(n), start(n))), button(`All ${ready.length}`, start(ready.length))),
+        h('p', { className: 'small muted' }, 'Newest games first. Each one takes a few seconds, and you can stop at any time.'));
+    } finally { submit.disabled = false; submit.textContent = 'Find my games'; }
+  });
+  box.append(h('h2', {}, S.games.some(g => g.analysis) ? 'Add more games' : 'Where do you play?'), tabs, form);
+  return box;
+}
+
 // ---------- Puzzles ----------
 
 const puzzleLevel = () => S.tactics.level ?? Math.min(2500, Math.max(400, S.level ?? 800));
 
+const puzzleTop = (title, note, spot) => h('div', { className: 'plate quiet puzzle-top' }, h('strong', {}, spot ? `Practice: ${(coach.LABEL[spot.id] ?? spot.id).toLowerCase()}` : title),
+  spot ? button('Back to weak spots', () => go('weak'), 'link') : h('span', { className: 'muted small' }, note));
+
 // Your own mistakes that are due come first, then new puzzles at your level.
-async function puzzles(signal) {
-  const now = Date.now(), due = S.puzzles.filter(p => !p.done && p.due <= now).sort((a, b) => a.due - b.due);
-  if (!due.length) {
+// `spot` limits both to one weak spot, and takes turns between them: { id, n }.
+async function puzzles(signal, spot) {
+  const now = Date.now(), again = () => go('puzzles', spot && { ...spot, n: spot.n + 1 });
+  const due = S.puzzles.filter(p => !p.done && p.due <= now && (!spot || p.type === spot.id || coach.phase(p.fen) === spot.id)).sort((a, b) => a.due - b.due);
+  if (!due.length || spot?.n % 2) {
     const all = await loadTactics();
     signal.throwIfAborted();
-    const z = choose(all, puzzleLevel(), S.tactics.done);
-    if (z) return tactic(signal, z);
+    const z = choose(spot ? forSpot(all, spot.id) : all, puzzleLevel(), S.tactics.done);
+    if (z) return tactic(signal, z, again, spot);
+  }
+  if (!due.length) {
+    if (spot) return main.append(h('section', { className: 'welcome' }, h('div', {}, h('h1', {}, 'All solved'), h('p', { className: 'lead' }, 'You have solved every puzzle for this weak spot.'), button('Back to weak spots', () => go('weak'), 'primary'))));
     main.append(h('section', { className: 'welcome' }, h('h1', {}, 'All solved'), h('p', { className: 'lead' }, 'You have solved every puzzle. Review more games to add puzzles from your own mistakes.'), button('Play a game', () => go('play'), 'primary')));
     return;
   }
   const p = due[0], next = button('Next puzzle', () => {
     if (p.due <= now) { p.due = Date.now(); keep(); } // skipped: goes to the back of the queue
-    go('puzzles');
+    again();
   }, 'small');
-  const top = h('div', { className: 'plate quiet puzzle-top' }, h('strong', {}, p.type ? 'From one of your games' : 'A puzzle you missed'),
-    h('span', { className: 'muted small' }, `${due.length} to repeat · streak ${S.streak}`));
+  const top = puzzleTop(p.type ? 'From one of your games' : 'A puzzle you missed', `${due.length} to repeat · streak ${S.streak}`, spot);
   exercise(signal, {
     fen: p.fen, title: 'Puzzle', top, done: next,
     prompt: `You went wrong in this position before. ${coach.LABEL[p.type] ? `The theme: ${coach.LABEL[p.type].toLowerCase()}.` : ''} Find the best move.`,
@@ -807,13 +886,13 @@ async function puzzles(signal) {
 }
 
 // A puzzle with a known solution, often several moves long.
-async function tactic(signal, z) {
+async function tactic(signal, z, again, spot) {
   const c = new Chess(z.fen), side = c.turn() === 'w' ? 'b' : 'w', talk = coachBubble(), level = puzzleLevel();
   const board = new Board({ flipped: side === 'b', onMove: guard(onMove) });
   const pause = async ms => { await new Promise(r => setTimeout(r, ms)); signal.throwIfAborted(); };
-  const reveal = button('Show answer', guard(showAnswer), 'small'), next = button('Next puzzle', () => go('puzzles'), 'small');
+  const reveal = button('Show answer', guard(showAnswer), 'small'), next = button('Next puzzle', again, 'small');
   let i = 0, start, scored = false, change = '';
-  arena(board, { top: h('div', { className: 'plate quiet puzzle-top' }, h('strong', {}, 'Puzzle'), h('span', { className: 'muted small' }, `Your puzzle level ${level} · streak ${S.streak}`)),
+  arena(board, { top: puzzleTop('Puzzle', `Your puzzle level ${level} · streak ${S.streak}`, spot),
     bottom: h('div', { className: 'plate quiet' }, h('span', { className: `to-move ${side}` }), h('span', {}, `You play ${side === 'w' ? 'White' : 'Black'}`)),
     panel: [h('div', { className: 'panel-head' }, h('h1', {}, 'Puzzle')), talk, h('div', { className: 'row' }, reveal, next)] });
 

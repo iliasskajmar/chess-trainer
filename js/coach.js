@@ -275,10 +275,33 @@ export function analyse(game, lines) {
   return { v: 2, evals, scores, moves, mistakes, accuracy: { w: accuracy(drops.w), b: accuracy(drops.b) }, best: lines.map(l => l.pv) };
 }
 
-export function commonest(games) {
-  const count = {};
-  for (const g of games) for (const m of g.analysis?.mistakes ?? []) if (m.type !== 'other') count[m.type] = (count[m.type] ?? 0) + 1;
-  return Object.entries(count).sort((a, b) => b[1] - a[1]);
+// Which part of the game a position belongs to: few pieces left is an endgame, else the first ten moves are the opening.
+export function phase(fen) {
+  const [board, , , , , no] = fen.split(' ');
+  return board.match(/[nbrq]/gi)?.length > 6 ? (+no <= 10 ? 'opening' : 'middlegame') : 'endgame';
+}
+
+// What costs the player most over all their reviewed games. `cost` is winning chances lost.
+export function weakSpots(games) {
+  const themes = {}, drops = { opening: [], middlegame: [], endgame: [] }, done = games.filter(g => g.analysis && g.side);
+  for (const g of done) {
+    const c = new Chess(g.startFen), { evals, mistakes } = g.analysis;
+    g.moves.forEach((uci, i) => {
+      if (c.turn() === g.side) drops[phase(c.fen())].push(Math.max(0, (evals[i] - evals[i + 1]) * (g.side === 'w' ? 1 : -1)));
+      c.move(toMove(uci));
+    });
+    for (const m of mistakes) {
+      if (!LABEL[m.type]) continue;
+      const t = themes[m.type] ??= { id: m.type, count: 0, cost: 0, moments: [] };
+      t.count++; t.cost += m.drop;
+      t.moments.push({ game: g.id, ply: m.ply, san: m.san, drop: m.drop, fen: m.fen });
+    }
+  }
+  const phases = Object.entries(drops).map(([id, d]) => ({ id, accuracy: d.length < 20 ? null : accuracy(d) })); // too few moves say nothing
+  for (const t of Object.values(themes)) t.moments = t.moments.sort((a, b) => b.drop - a.drop).slice(0, 3);
+  const { other, ...known } = themes; // mistakes without a clear theme are listed apart
+  return { games: done.length, other, themes: Object.values(known).sort((a, b) => b.cost - a.cost), phases,
+    weakest: phases.filter(p => p.accuracy !== null).sort((a, b) => a.accuracy - b.accuracy)[0] };
 }
 
 export function newLevel(level, opponent, score) {

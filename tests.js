@@ -6,7 +6,7 @@ import { analyseAll, pickMove } from './js/engine.js';
 import { OPENINGS, steps } from './js/openings.js';
 import { cleanState } from './js/state.js';
 import { openingName } from './js/names.js';
-import { choose, parse } from './js/tactics.js';
+import { choose, forSpot, parse, SPOTS } from './js/tactics.js';
 
 const results = [];
 async function test(name, fn) {
@@ -176,6 +176,25 @@ await test('analysis only records your own mistakes', () => {
   eq(C.analyse({ ...g, side: 'w' }, [L(30, 'e2e4'), L(80, 'e7e5'), L(-80, 'e2e4'), L({ mate: 1 }, 'd8h4')]).mistakes.at(-1).type, 'allowedMate');
 });
 
+await test('weak spots rank by cost, only count you, and split the game into parts', () => {
+  eq([new Chess().fen(), 'r1bqkb1r/pppp1ppp/2n2n2/4p3/2B1P3/5N2/PPPP1PPP/RNBQK2R w KQkq - 4 11', '4k3/8/8/8/8/8/4P3/R3K3 w - - 0 9'].map(C.phase), ['opening', 'middlegame', 'endgame']);
+  const m = (type, drop, ply = 0) => ({ type, drop, ply, san: 'e4', fen: new Chess().fen() });
+  const g = (side, mistakes) => ({ id: side, side, startFen: new Chess().fen(), moves: ['e2e4', 'e7e5'], analysis: { evals: [50, 40, 90], mistakes } });
+  const w = C.weakSpots([g('w', [m('fork', 10), m('fork', 12), m('other', 90)]), g('b', [m('hanging', 40)]), { ...g('w', []), analysis: null }]);
+  eq(w.other.count, 1);
+  eq([w.games, w.themes.map(t => [t.id, t.count, t.cost])], [2, [['hanging', 1, 40], ['fork', 2, 22]]]);
+  eq([w.themes[1].moments[0].drop, w.weakest, w.phases[0].accuracy], [12, undefined, null]);
+  const c = new Chess(), long = { id: 'x', side: 'w', startFen: c.fen(), moves: [], analysis: { evals: [50], mistakes: [] } };
+  for (let i = 0; i < 48; i++) { long.moves.push(['g1f3', 'g8f6', 'f3g1', 'f6g8'][i % 4]); long.analysis.evals.push(i % 2 ? 50 : i >= 20 ? 40 : 50); }
+  const p = C.weakSpots([long, long]);
+  eq([p.phases.map(x => x.accuracy === null), p.weakest.id, p.phases[0].accuracy], [[false, false, true], 'middlegame', 100]);
+});
+await test('every weak spot has puzzles that fit', async () => {
+  const text = typeof process === 'object' ? (await import('node:fs')).readFileSync(new URL('./puzzles.txt', import.meta.url), 'utf8') : await (await fetch('puzzles.txt')).text(), all = parse(text);
+  for (const t of Object.keys(C.LABEL)) if (t !== 'other' && !SPOTS[t]) throw new Error(`nothing for ${t}`);
+  for (const id of Object.keys(SPOTS)) if (forSpot(all, id).length < 90) throw new Error(`too few for ${id}`);
+  eq(forSpot(all, 'fork').every(p => p.kind === 'Fork'), true);
+});
 await test('move labels', () => {
   const start = new Chess().fen();
   eq(C.classify(start, 'e2e4', { ...L(30, 'e2e4'), alt: L(25, 'd2d4') }, L(-30, 'e7e5'), null).cls, 'best');
