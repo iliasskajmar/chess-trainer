@@ -8,6 +8,8 @@ e4 e5 Nf3|King's Knight Opening
 e4 e5 Nf3 Nc6 Bc4|Italian Game
 e4 e5 Nf3 Nc6 Bc4 Bc5|Italian Game: Giuoco Piano
 e4 e5 Nf3 Nc6 Bc4 Bc5 b4|Italian Game: Evans Gambit
+e4 e5 Nf3 Nc6 Bc4 Bc5 b4 Bxb4|Evans Gambit Accepted
+e4 e5 Nf3 Nc6 Bc4 Bc5 b4 Bb6|Evans Gambit Declined
 e4 e5 Nf3 Nc6 Bc4 Nf6|Italian Game: Two Knights Defence
 e4 e5 Nf3 Nc6 Bc4 Nf6 Ng5|Two Knights Defence: Knight Attack
 e4 e5 Nf3 Nc6 Bc4 Nf6 Ng5 d5 exd5 Nxd5 Nxf7|Two Knights Defence: Fried Liver Attack
@@ -30,6 +32,8 @@ e4 e5 Nf3 Nc6 d4 exd4 Nxd4 Nf6|Scotch Game: Schmidt Variation
 e4 e5 Nf3 Nc6 d4 exd4 Nxd4 Nf6 Nxc6 bxc6 e5|Scotch Game: Mieses Variation
 e4 e5 Nf3 Nc6 Nc3|Three Knights Opening
 e4 e5 Nf3 Nc6 Nc3 Nf6|Four Knights Game
+e4 e5 Nf3 Nc6 Nc3 Nf6 Bb5|Four Knights: Spanish Variation
+e4 e5 Nf3 Nc6 Nc3 Nf6 d4|Four Knights: Scotch Variation
 e4 e5 Nf3 Nc6 c3|Ponziani Opening
 e4 e5 Nf3 d6|Philidor Defence
 e4 e5 Nf3 Nf6|Petrov's Defence
@@ -42,6 +46,7 @@ e4 e5 Nc3 Nf6 f4|Vienna Gambit
 e4 e5 Nc3 Nc6|Vienna Game: Max Lange Defence
 e4 e5 f4|King's Gambit
 e4 e5 f4 exf4|King's Gambit Accepted
+e4 e5 f4 Bc5|King's Gambit Declined
 e4 e5 f4 d5|King's Gambit: Falkbeer Countergambit
 e4 e5 Bc4|Bishop's Opening
 e4 e5 d4|Centre Game
@@ -110,6 +115,7 @@ d4 d5 c4 e6 Nc3 Nf6 Bg5 Nbd7 cxd5 exd5 Nxd5|Queen's Gambit Declined: Elephant Tr
 d4 d5 c4 e6 Nc3 c5|Queen's Gambit Declined: Tarrasch Defence
 d4 d5 c4 e6 g3|Catalan Opening
 d4 d5 c4 c6|Slav Defence
+d4 d5 c4 c6 cxd5 cxd5|Slav: Exchange Variation
 d4 d5 c4 c6 Nf3 Nf6 Nc3 e6|Semi-Slav Defence
 d4 d5 c4 e5|Albin Countergambit
 d4 d5 c4 Nc6|Queen's Gambit: Chigorin Defence
@@ -117,11 +123,15 @@ d4 d5 c4 Nf6|Queen's Gambit: Marshall Defence
 d4 Nf6|Indian Defence
 d4 Nf6 Bg5|Trompowsky Attack
 d4 Nf6 c4 e6 Nc3 Bb4|Nimzo-Indian Defence
+d4 Nf6 c4 e6 Nc3 Bb4 e3|Nimzo-Indian: Rubinstein System
+d4 Nf6 c4 e6 Nc3 Bb4 Qc2|Nimzo-Indian: Classical Variation
+d4 Nf6 c4 e6 Nc3 Bb4 a3|Nimzo-Indian: Sämisch Variation
 d4 Nf6 c4 e6 Nf3 b6|Queen's Indian Defence
 d4 Nf6 c4 e6 Nf3 Bb4+|Bogo-Indian Defence
 d4 Nf6 c4 e6 g3|Catalan Opening
 d4 Nf6 c4 g6|King's Indian Defence
 d4 Nf6 c4 g6 Nc3 d5|Grünfeld Defence
+d4 Nf6 c4 g6 Nc3 d5 cxd5|Grünfeld: Exchange Variation
 d4 Nf6 c4 g6 Nc3 Bg7 e4 d6 f3|King's Indian: Sämisch Variation
 d4 Nf6 c4 g6 Nc3 Bg7 e4 d6 f4|King's Indian: Four Pawns Attack
 d4 Nf6 c4 g6 Nc3 Bg7 e4 d6 Nf3 O-O Be2|King's Indian: Classical Variation
@@ -130,6 +140,9 @@ d4 Nf6 c4 c5 d5|Benoni Defence
 d4 Nf6 c4 c5 d5 b5|Benko Gambit
 d4 Nf6 c4 e5|Budapest Gambit
 d4 f5|Dutch Defence
+d4 f5 e4|Dutch: Staunton Gambit
+d4 f5 g3 Nf6 Bg2 g6|Dutch: Leningrad Variation
+d4 f5 g3 Nf6 Bg2 e6 Nf3 d5|Dutch: Stonewall Variation
 c4|English Opening
 c4 e5|English: Reversed Sicilian
 c4 c5|English: Symmetrical Variation
