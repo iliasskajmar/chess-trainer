@@ -89,10 +89,11 @@ export class Board {
 
   // Draws a position. Pieces that moved slide; captured ones fade; new ones appear.
   show(fen, opts = {}, animate = true) {
-    if (fen !== this.chess.fen() && this.drawn.size) { this.drawn.clear(); this.#ink(); }
+    const same = fen === this.chess.fen();
+    if (!same && this.drawn.size) { this.drawn.clear(); this.#ink(); }
     this.chess = new Chess(fen); this.opts = opts;
-    // A piece picked up during the opponent's turn stays picked up when they move.
-    if (!this.premover || this.chess.get(this.selected ?? 'a1')?.color !== this.premover) this.selected = null;
+    // A picked-up piece stays picked up when only the marks change, and when the opponent moves.
+    if (!same && (!this.premover || this.chess.get(this.selected ?? 'a1')?.color !== this.premover)) this.selected = null;
     const want = new Map(this.chess.board().flat().filter(Boolean).map(p => [p.square, p.color + p.type]));
     const old = this.pieces, next = new Map(), spare = [];
     for (const [sq, el] of old) want.get(sq) === el.dataset.p ? next.set(sq, el) : spare.push([sq, el]);

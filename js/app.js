@@ -532,13 +532,15 @@ function reviewGame(game, signal) {
   const c = new Chess(game.startFen), black = c.turn() === 'b', fens = [c.fen()], ms = [];
   const sans = game.moves.map(m => { const mv = c.move(toMove(m)); ms.push(mv); fens.push(c.fen()); return mv.san; });
   const A = game.analysis, me = game.side, opp = me === 'w' ? 'b' : 'w';
-  const board = new Board({ flipped: me === 'b' }), cells = [];
+  const board = new Board({ flipped: me === 'b', onMove: played }), cells = [];
   const name = s => s === 'w' ? game.white : game.black, elo = s => s === 'w' ? game.whiteElo : game.blackElo;
   const plates = { w: plate(name('w'), elo('w') ? String(elo('w')) : 'White', initial(name('w'))), b: plate(name('b'), elo('b') ? String(elo('b')) : 'Black', initial(name('b'))) };
   const bar = h('div', { className: 'evalbar' }, h('div', { className: 'fill' }), h('span', { className: 'num' }));
   if (me === 'b') bar.classList.add('flipped');
   const talk = coachBubble(), graph = h('div', { className: 'graph' }), actions = h('div', { className: 'row' });
-  let at = 0, follow = null;
+  // `here` is the game position on the board. `alt` is the line being tried instead of the game: { from, list, n, back }.
+  let at = 0, follow = null, here = 0, alt = null, thinking = new AbortController();
+  const looks = new Map(), first = black ? 'b' : 'w', mover = i => i % 2 === 0 ? first : first === 'w' ? 'b' : 'w';
 
   const W = 400, H = 84, X = i => i / Math.max(1, A.evals.length - 1) * W, Y = v => H - v / 100 * H;
   const pts = A.evals.map((v, i) => `${X(i).toFixed(1)} ${Y(v).toFixed(1)}`);
@@ -567,8 +569,9 @@ function reviewGame(game, signal) {
     worst.length ? h('div', { className: 'moments' }, h('h2', {}, 'Your key moments'), worst.map(m => h('button', { type: 'button', className: `moment ${m.cls}`, onclick: () => { view('moves'); show(m.i + 1); } },
       html('span', '', badgeHtml(m.cls)), h('span', {}, `Move ${moveNo(fens[m.i])}: ${sans[m.i]}`), h('small', {}, LABEL[m.cls])))) : h('p', { className: 'muted' }, 'No real mistakes from you this game. Well played.'),
     button('Step through the game', () => { view('moves'); show(1); }, 'primary wide'));
-  const sheet = h('div', { className: 'sheet-wrap' }, h('ol', { className: 'sheet' }, moveRows(sans, black, cell, moveNo(game.startFen))));
-  const nav = h('div', { className: 'navbar' }, iconButton('first', 'Start', () => show(0)), iconButton('prev', 'Back', () => show(at - 1)), iconButton('next', 'Forward', () => show(at + 1)), iconButton('last', 'End', () => show(game.moves.length)));
+  const rows = (list, make) => moveRows(list, black, make, moveNo(game.startFen));
+  const sheet = h('div', { className: 'sheet-wrap' }, h('ol', { className: 'sheet' }, rows(sans, cell)));
+  const nav = h('div', { className: 'navbar' }, iconButton('first', 'Start', () => show(0)), iconButton('prev', 'Back', () => step(-1)), iconButton('next', 'Forward', () => step(1)), iconButton('last', 'End', () => show(game.moves.length)));
   const moves = h('div', { className: 'moves-view' }, graph, talk, actions, sheet, nav);
   const tabs = h('div', { className: 'tabs', role: 'tablist' });
   const views = { report, moves };
@@ -582,37 +585,119 @@ function reviewGame(game, signal) {
     h('p', { className: 'small muted' }, `${resultWord(game)}, ${game.result}`, game.url ? [', ', h('a', { href: game.url, target: '_blank', rel: 'noreferrer' }, 'original game')] : null)), tabs, report, moves] });
   view('report');
 
+  function step(d) {
+    if (!alt) return show(at + d);
+    if (alt.n + d <= alt.list.length) tryLine({ ...alt, n: alt.n + d });
+  }
+  function halt() { clearInterval(follow); follow = null; thinking.abort(); }
+  // The pieces taken and the winning chances. `score` and `pct` are White's.
+  function meter(fen, score, pct) {
+    const { taken, lead } = material(fen);
+    plates.w.update(taken.w, lead.w); plates.b.update(taken.b, lead.b);
+    if (!score) return;
+    bar.querySelector('.fill').style.height = `${pct}%`;
+    bar.querySelector('.num').textContent = evalText(score);
+    bar.classList.toggle('black-ahead', pct < 50);
+  }
+  function current(b) {
+    for (const x of sheet.querySelectorAll('button')) x.toggleAttribute('aria-current', x === b);
+    if (b) sheet.scrollTop = b.offsetTop - sheet.clientHeight / 2;
+  }
+  const verdict = (m, san, last) => [h('p', { className: `verdict ${m.cls}` }, html('span', '', badgeHtml(m.cls)), `${san} ${VERDICT[m.cls]}`),
+    h('p', {}, m.text.replace(/^\S+ is [^.]*\.\s*/, '') || '\u00a0'), h('p', { className: 'small muted' }, last)];
+  const whose = i => mover(i) === me ? 'Your move' : `${name(mover(i))}'s move`;
+
   function show(i, sound = true) {
-    if (follow) { clearInterval(follow); follow = null; }
+    halt();
+    if (alt) { alt = null; sheet.firstChild.replaceChildren(...rows(sans, (_, n) => cells[n])); }
     const prevAt = at;
-    at = Math.min(Math.max(i, 0), game.moves.length);
+    at = here = Math.min(Math.max(i, 0), game.moves.length);
     const m = A.moves[at - 1], played = game.moves[at - 1];
     const arrows = m && !['best', 'brilliant', 'great'].includes(m.cls) && m.best ? [[m.best, 'best']] : [];
     board.show(fens[at], { last: played, arrows, badge: m && { sq: played.slice(2, 4), cls: m.cls } }, Math.abs(at - prevAt) === 1);
     if (sound && at === prevAt + 1) playMove(ms[at - 1]);
-    const { taken, lead } = material(fens[at]);
-    plates.w.update(taken.w, lead.w); plates.b.update(taken.b, lead.b);
-    const score = A.scores[at];
-    bar.querySelector('.fill').style.height = `${A.evals[at]}%`;
-    bar.querySelector('.num').textContent = evalText(score);
-    bar.classList.toggle('black-ahead', A.evals[at] < 50);
-    cells.forEach((b, n) => b.toggleAttribute('aria-current', n === at - 1));
+    board.movable = true;
+    meter(fens[at], A.scores[at], A.evals[at]);
     graph.querySelector('.now').setAttribute('d', `M${X(at)} 0V${H}`);
     actions.replaceChildren();
-    if (!m) talk.say(h('p', {}, at ? '' : 'The starting position. Step forward to see each move rated.'));
+    if (!m) talk.say(h('p', {}, at ? '' : 'The starting position. Step forward to see each move rated. You can also play a different move on the board at any time.'));
     else {
-      const mover = (at - 1) % 2 === 0 ? (black ? 'b' : 'w') : (black ? 'w' : 'b');
-      talk.say(h('p', { className: `verdict ${m.cls}` }, html('span', '', badgeHtml(m.cls)), `${sans[at - 1]} ${VERDICT[m.cls]}`),
-        h('p', {}, m.text.replace(/^\S+ is [^.]*\.\s*/, '') || '\u00a0'), h('p', { className: 'small muted' }, mover === me ? 'Your move' : `${name(mover)}'s move`));
-      if (m.best && m.best !== played) actions.append(button('Best move', () => board.show(fens[at - 1], { arrows: [[m.best, 'best']] }, true), 'small'));
+      talk.say(...verdict(m, sans[at - 1], whose(at - 1)));
+      if (m.best && m.best !== played) actions.append(button('Best move', () => rewind([[m.best, 'best']]), 'small'));
       if (A.best[at]?.length) actions.append(button('Show follow-up', () => followUp(), 'small'));
       if (coach.BAD.includes(m.cls) || m.cls === 'inaccuracy') actions.append(button('Retry', () => retry(at - 1), 'small primary'));
+      actions.append(button('Try another', () => {
+        rewind([]);
+        talk.say(h('p', { className: 'hint-step' }, `What instead of ${sans[at - 1]}?`), h('p', {}, 'Play any move on the board to see how good it is.'));
+        actions.replaceChildren(button('Back to the game', () => show(at, false), 'small'));
+      }, 'small'));
     }
-    const box = sheet;
-    if (cells[at - 1]) box.scrollTop = cells[at - 1].offsetTop - box.clientHeight / 2;
+    current(cells[at - 1]);
   }
+  // Puts the position before the current move on the board, ready for a different move.
+  function rewind(arrows) {
+    halt();
+    here = at - 1;
+    board.show(fens[here], { arrows });
+    board.movable = true;
+    meter(fens[here], A.scores[here], A.evals[here]);
+  }
+  function played(uci) {
+    // Give the arrow keys back to the review after a mouse move.
+    if (document.activeElement.matches('.sq:not(:focus-visible)')) document.activeElement.blur();
+    if (!alt && uci === game.moves[here]) { at = here; return show(here + 1); }
+    const { from, back } = alt ?? { from: here, back: at }, list = alt ? alt.list.slice(0, alt.n) : [];
+    const c = new Chess(list.at(-1)?.fen ?? fens[from]), mv = c.move(toMove(uci));
+    playMove(mv);
+    tryLine({ from, back, list: [...list, { uci, san: mv.san, fen: c.fen() }], n: list.length + 1 });
+  }
+  // Shows move `n` of a line that was not played in the game, and rates it like the others.
+  const tryLine = guard(async next => {
+    const { from, list, n, back } = next;
+    if (!n) return show(from, false);
+    halt();
+    thinking = new AbortController();
+    alt = next; at = here = from;
+    const stop = AbortSignal.any([signal, thinking.signal]), x = list[n - 1], prev = list[n - 2]?.fen ?? fens[from], turn = new Chess(x.fen).turn(), side = mover(from + n - 1);
+    const look = async fen => { if (!looks.has(fen)) looks.set(fen, await quickLook(engine, fen, stop)); return looks.get(fen); };
+    const draw = () => {
+      let now;
+      sheet.firstChild.replaceChildren(...rows([...sans.slice(0, from), ...list.map(y => y.san)], (san, i) => {
+        if (i < from) return cells[i];
+        const y = list[i - from], b = h('button', { type: 'button', className: `mv alt ${y.cls ?? ''}`, onclick: () => tryLine({ ...next, n: i - from + 1 }) }, san);
+        if (y.cls && y.cls !== 'good' && y.cls !== 'excellent') b.insertAdjacentHTML('afterbegin', badgeHtml(y.cls));
+        if (y === x) now = b;
+        return b;
+      }));
+      current(now);
+    };
+    const leave = button('Back to the game', () => show(back, false), 'small');
+    board.show(x.fen, { last: x.uci });
+    board.movable = true;
+    meter(x.fen);
+    graph.querySelector('.now').setAttribute('d', `M${X(from)} 0V${H}`);
+    talk.say(h('p', { className: 'thinking' }, `Checking ${x.san}`, h('span', { className: 'dots' })));
+    actions.replaceChildren(leave);
+    draw();
+
+    // From a game position, use the review's own numbers, so the two never disagree.
+    const known = n === 1 && A.best[from]?.length && { score: side === 'w' ? A.scores[from] : coach.neg(A.scores[from]), pv: A.best[from] };
+    const before = known || await look(prev), after = await look(x.fen);
+    const m = coach.classify(prev, x.uci, before, after, n > 1 ? list[n - 2].cls : A.moves[from - 1]?.cls, side !== me), win = winPct(after.score);
+    x.cls = m.cls;
+    // A good move of yours always gets a reason.
+    if (side === me && after.pv.length && /^[^.]*\.$/.test(m.text)) m.text += ` ${coach.reason(prev, { score: coach.neg(after.score), pv: [x.uci, ...after.pv] })}`;
+    meter(x.fen, turn === 'w' ? after.score : coach.neg(after.score), turn === 'w' ? win : 100 - win);
+    board.show(x.fen, { last: x.uci, badge: { sq: x.uci.slice(2, 4), cls: m.cls }, arrows: ['best', 'brilliant', 'great'].includes(m.cls) ? [] : [[before.pv[0], 'best']] });
+    talk.say(...verdict(m, x.san, n === 1 && sans[from] ? `In the game, ${sans[from]} ${VERDICT[A.moves[from].cls]}.` : whose(from + n - 1)));
+    const reply = after.pv[0];
+    if (reply) actions.prepend(button(`Play ${new Chess(x.fen).move(toMove(reply)).san}`, () => played(reply), 'small primary'));
+    draw(); // last, because a longer message makes the list shorter
+  });
   // Plays the engine's best line from the current position, then returns.
   function followUp() {
+    halt();
+    board.movable = false;
     const line = A.best[at], cc = new Chess(fens[at]), base = at;
     let k = 0;
     follow = setInterval(() => {
@@ -624,16 +709,17 @@ function reviewGame(game, signal) {
     actions.replaceChildren(button('Back to the game', () => show(at, false), 'small'));
   }
   function retry(i) {
+    halt();
     exercise(signal, { fen: fens[i], title: 'Find a better move', prompt: `${sans[i]} was played here. What is better?`, explanation: A.moves[i].text,
       done: button('Back to review', () => { reviewGame(game, signal); }, 'small') });
   }
   addEventListener('keydown', e => {
     if (e.target.closest?.('input, textarea, select, .board')) return;
-    const to = { ArrowLeft: at - 1, ArrowRight: at + 1, Home: 0, End: game.moves.length }[e.key];
-    if (to === undefined) return;
+    const to = { ArrowLeft: () => step(-1), ArrowRight: () => step(1), Home: () => show(0), End: () => show(game.moves.length) }[e.key];
+    if (!to || !moves.isConnected) return;
     e.preventDefault();
     if (views.moves.hidden) view('moves');
-    show(to);
+    to();
   }, { signal });
   show(0);
 }
