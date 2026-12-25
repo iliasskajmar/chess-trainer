@@ -9,7 +9,7 @@ Play a game, find out where it went wrong, then practise that exact mistake.
 - a bot at your level
 - game reviews that explain your mistakes and let you try other moves
 - 3,000+ puzzles
-- 24 openings, with "what if they play this?"
+- 24 openings
 - import from Chess.com and Lichess
 
 Plain JavaScript, no framework. Stockfish runs in the browser.
