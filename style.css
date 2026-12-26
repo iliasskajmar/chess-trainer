@@ -163,6 +163,7 @@ legend { font-weight: 600; font-size: .92rem; margin-bottom: 8px; }
 .side-pick input { position: absolute; opacity: 0; }
 .side-pick:has(input:checked) { border-color: var(--brass); background: rgb(201 164 92 / .14); box-shadow: 0 0 0 1px var(--brass) inset; }
 .side-pick:has(input:focus-visible) { outline: 3px solid var(--brass-hi); outline-offset: 2px; }
+.times { grid-template-columns: repeat(4, 1fr); } .times strong { font-family: var(--serif); font-weight: 400; font-size: 1.5rem; line-height: 1.2; } .times span { font-size: .86rem; color: var(--muted); }
 .side-art { display: flex; width: 54px; height: 54px; justify-content: center; }
 .side-art .piece { width: 54px; height: 54px; flex: none; }
 .side-art .piece + .piece { margin-left: -30px; }
@@ -243,6 +244,8 @@ legend { font-weight: 600; font-size: .92rem; margin-bottom: 8px; }
 .who { display: grid; line-height: 1.25; } .who small { color: var(--muted); }
 .taken { display: flex; align-items: center; margin-left: auto; min-height: 22px; }
 .taken .piece { width: 22px; height: 22px; margin-right: -9px; }
+.clock { flex: none; min-width: 92px; padding: 5px 12px; border-radius: 10px; text-align: center; font-size: 1.35rem; font-weight: 650; font-variant-numeric: tabular-nums; background: rgb(0 0 0 / .28); color: var(--muted); border: 1px solid var(--faint); }
+.clock.on { background: #f3ead6; color: #1f2a20; } .clock.low { color: #ff9b8c; } .clock.on.low { background: var(--blunder); color: #fff; }
 .taken b { margin-left: 14px; font-size: .9rem; color: var(--muted); }
 .to-move { width: 16px; height: 16px; border-radius: 50%; border: 1px solid var(--edge); } .to-move.w { background: var(--ivory); } .to-move.b { background: #1a120c; }
 .steps { display: flex; gap: 6px; } .steps i { width: 26px; height: 5px; border-radius: 3px; background: var(--faint); } .steps i.done { background: var(--brass); } .steps i.now { background: var(--brass-hi); box-shadow: 0 0 8px var(--brass); }

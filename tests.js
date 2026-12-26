@@ -5,6 +5,7 @@ import { splitPgn, parseGame, parseMany, fetchGames } from './js/importer.js';
 import { analyseAll, pickMove } from './js/engine.js';
 import { OPENINGS, steps } from './js/openings.js';
 import { cleanState } from './js/state.js';
+import { botPause, canMate, clockText } from './js/clock.js';
 import { openingName } from './js/names.js';
 import { choose, forSpot, parse, SPOTS } from './js/tactics.js';
 
@@ -194,6 +195,14 @@ await test('every weak spot has puzzles that fit', async () => {
   for (const t of Object.keys(C.LABEL)) if (t !== 'other' && !SPOTS[t]) throw new Error(`nothing for ${t}`);
   for (const id of Object.keys(SPOTS)) if (forSpot(all, id).length < 90) throw new Error(`too few for ${id}`);
   eq(forSpot(all, 'fork').every(p => p.kind === 'Fork'), true);
+});
+await test('clock', () => {
+  eq([180000, 179001, 60000, 20000, 9950, 40, -5].map(clockText), ['3:00', '3:00', '1:00', '0:20', '0:09.9', '0:00.0', '0:00.0']);
+  const can = fen => canMate(new Chess(fen), 'w');
+  eq([can('4k3/8/8/8/8/8/8/4KB2 w - - 0 1'), can('4k3/8/8/8/8/8/8/4KBN1 w - - 0 1'), can('4k3/8/8/8/8/8/4P3/4K3 w - - 0 1'), can('4k2q/8/8/8/8/8/8/4K3 w - - 0 1')], [false, true, true, false]);
+  eq([botPause(9000, 60), botPause(180000, 30, () => 0), botPause(600000, 30, () => 1)], [250, 1350, 5000]);
+  const c = { startFen: new Chess().fen(), moves: [], side: 'w', opp: 800 }, clock = { minutes: 5, w: 100, b: 200 };
+  eq([cleanState({ current: { ...c, clock } }).current.clock, cleanState({ current: { ...c, clock: { minutes: 7, w: 1, b: 1 } } }).current.clock, cleanState({ current: c }).current.clock], [clock, null, null]);
 });
 await test('move labels', () => {
   const start = new Chess().fen();

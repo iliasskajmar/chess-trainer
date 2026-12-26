@@ -6,7 +6,7 @@ Play a game, find out where it went wrong, then practise that exact mistake.
 
 ![Reviewing Morphy's Opera Game](demo.gif)
 
-- a bot at your level
+- a bot at your level, with or without a clock
 - game reviews that explain your mistakes and let you try other moves
 - your weak spots, from your own Chess.com or Lichess games
 - 3,000+ puzzles

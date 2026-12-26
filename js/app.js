@@ -7,7 +7,8 @@ import { LESSONS } from './lessons.js';
 import { openingName, place } from './names.js';
 import { OPENINGS, steps } from './openings.js';
 import { isMuted, playMove, playSignal, setMuted } from './sound.js';
-import { cleanState, load, save } from './state.js';
+import { cleanState, load, save, MINUTES } from './state.js';
+import { botPause, canMate, clockText } from './clock.js';
 import { choose, forSpot, loadTactics, SPOTS } from './tactics.js';
 
 const { toMove, winPct } = coach;
@@ -231,6 +232,8 @@ function setup() {
     html('span', 'side-art', v === 'r' ? pieceSvg('k', 'w') + pieceSvg('k', 'b') : pieceSvg('k', v)), h('span', {}, t)));
   const form = h('form', { className: 'setup tile' }, h('h1', {}, 'New game'),
     h('fieldset', {}, h('legend', {}, 'Play as'), h('div', { className: 'sides' }, sides)),
+    h('fieldset', {}, h('legend', {}, 'Time for each player'), h('div', { className: 'sides times' }, MINUTES.map(n => h('label', { className: 'side-pick' },
+      h('input', { type: 'radio', name: 'minutes', value: n, defaultChecked: n === S.minutes }), h('strong', {}, n ? String(n) : '∞'), h('span', {}, n ? 'minutes' : 'No clock'))))),
     h('label', { className: 'field' }, h('span', {}, 'Opponent strength'), range, out),
     h('button', { type: 'button', className: 'link', onclick: () => { range.value = Math.round(S.level / 50) * 50; label(); } }, `Match my level (${S.level})`),
     h('label', { className: 'switch' }, h('input', { type: 'checkbox', name: 'coach', defaultChecked: S.coach, role: 'switch' }), h('span', {}, 'Warn me before a serious mistake')),
@@ -239,9 +242,11 @@ function setup() {
     e.preventDefault();
     const d = new FormData(form), pick = d.get('side');
     S.coach = d.has('coach');
+    S.minutes = +d.get('minutes');
     studied.clear();
     study(DEFAULT_POSITION);
-    S.current = { startFen: DEFAULT_POSITION, moves: [], side: pick === 'r' ? (Math.random() < 0.5 ? 'w' : 'b') : pick, opp: +d.get('opp'), assisted: false };
+    S.current = { startFen: DEFAULT_POSITION, moves: [], side: pick === 'r' ? (Math.random() < 0.5 ? 'w' : 'b') : pick, opp: +d.get('opp'), assisted: false,
+      clock: S.minutes ? { minutes: S.minutes, w: S.minutes * 60000, b: S.minutes * 60000 } : null };
     keep(); go('play');
   };
   main.append(form);
@@ -260,6 +265,47 @@ async function playGame(signal) {
   let before = null, hintStep = 0, hintList = null;
   board.premover = cur.side;
 
+  // The clock of the side to move runs, but not before both sides have moved, nor while the coach asks about a mistake.
+  const clock = cur.clock, faces = clock && { [cur.side]: h('div', { className: 'clock' }), [cur.side === 'w' ? 'b' : 'w']: h('div', { className: 'clock' }) };
+  let running = null, since = 0;
+  const left = s => clock[s] - (running === s ? performance.now() - since : 0);
+  function tell() {
+    for (const [s, el] of Object.entries(faces)) {
+      const ms = left(s);
+      el.textContent = clockText(ms);
+      el.classList.toggle('on', running === s);
+      el.classList.toggle('low', ms < 20000);
+    }
+  }
+  function stopClock() {
+    if (!running) return;
+    clock[running] = Math.max(0, left(running));
+    running = null;
+    tell();
+  }
+  if (clock) {
+    me.append(faces[cur.side]); them.append(faces[cur.side === 'w' ? 'b' : 'w']);
+    for (const [el, who] of [[me, 'Your'], [them, 'The bot\'s']]) { el.lastChild.setAttribute('role', 'timer'); el.lastChild.setAttribute('aria-label', `${who} time left`); }
+    tell();
+    let warned = false;
+    const timer = setInterval(() => {
+      if (!running) return;
+      tell();
+      if (!warned && running === cur.side && left(cur.side) < 20000) { warned = true; playSignal('warn'); }
+      if (left(running) > 0) return;
+      const loser = running, winner = loser === 'w' ? 'b' : 'w', mate = canMate(chess, winner), you = loser === cur.side;
+      stopClock();
+      leave.abort();
+      finish(!mate ? '1/2-1/2' : winner === 'w' ? '1-0' : '0-1',
+        `${you ? 'You ran' : 'The bot ran'} out of time${mate ? '' : `, but ${you ? 'the bot has' : 'you have'} too few pieces left to checkmate`}.`);
+    }, 100);
+    // Leaving pauses the game and keeps the time that is left.
+    const pause = () => { if (S.current !== cur) return; stopClock(); keep(); };
+    signal.addEventListener('abort', () => { clearInterval(timer); pause(); });
+    addEventListener('pagehide', pause, { signal });
+    addEventListener('pageshow', e => { if (e.persisted) go('play'); }, { signal });
+  }
+
   function draw(m) {
     board.show(chess.fen(), { last: cur.moves.at(-1) });
     if (m) playMove(m);
@@ -268,12 +314,13 @@ async function playGame(signal) {
     moves.replaceChildren(...moveRows(chess.history(), cur.startFen.split(' ')[1] === 'b', undefined, moveNo(cur.startFen)));
     moves.parentElement.scrollTop = 1e6;
   }
-  function push(uci) { const m = chess.move(toMove(uci)); cur.moves.push(uci); keep(); draw(m); study(chess.fen()); }
+  function push(uci) { stopClock(); const m = chess.move(toMove(uci)); cur.moves.push(uci); keep(); draw(m); study(chess.fen()); }
   const mine = () => chess.turn() === cur.side;
 
   async function turn() {
     if (chess.isGameOver()) return finish();
     const yours = mine();
+    if (clock && cur.moves.length > 1) { running = chess.turn(); since = performance.now(); tell(); }
     board.premover = cur.side;
     hint.disabled = !yours; back.disabled = !yours || cur.moves.length < 2;
     hintStep = 0; hintList = null; before = null;
@@ -287,7 +334,8 @@ async function playGame(signal) {
       return;
     }
     talk.say(h('p', { className: 'thinking' }, 'Thinking', h('span', { className: 'dots' })));
-    const [reply] = await Promise.all([engine.opponentMove({ ...cur, signal }), new Promise(r => setTimeout(r, 700))]);
+    const [reply] = await Promise.all([engine.opponentMove({ ...cur, signal }), new Promise(r => setTimeout(r, clock ? botPause(clock[chess.turn()], cur.moves.length) : 700))]);
+    signal.throwIfAborted();
     push(reply);
     return turn();
   }
@@ -335,12 +383,13 @@ async function playGame(signal) {
       button('Resign', () => { leave.abort(); finish(cur.side === 'w' ? '0-1' : '1-0'); }, 'danger small'), button('Keep playing', () => { talk.say(h('p', {}, 'Your move.')); }, 'small')));
   }
 
-  function finish(result) {
+  function finish(result, why) {
+    stopClock();
     result ??= chess.isCheckmate() ? (chess.turn() === 'w' ? '0-1' : '1-0') : '1/2-1/2';
     const score = result === '1/2-1/2' ? 0.5 : (result === '1-0') === (cur.side === 'w') ? 1 : 0;
     const names = { w: 'You', b: `Club bot ${cur.opp}` };
     const game = { id: newId(), white: cur.side === 'w' ? names.w : names.b, black: cur.side === 'w' ? names.b : names.w, whiteElo: cur.side === 'w' ? null : cur.opp, blackElo: cur.side === 'b' ? null : cur.opp,
-      result, date: new Date().toISOString().slice(0, 10), speed: '', opening: '', url: null, side: cur.side, startFen: cur.startFen, moves: cur.moves, analysis: null };
+      result, date: new Date().toISOString().slice(0, 10), speed: clock ? `${clock.minutes} min` : '', opening: '', url: null, side: cur.side, startFen: cur.startFen, moves: cur.moves, analysis: null };
     const old = S.level;
     if (!cur.assisted && cur.moves.length) { S.level = coach.newLevel(S.level, cur.opp, score); S.history.push({ t: Date.now(), level: S.level }); }
     if (cur.moves.length) S.games.unshift(game);
@@ -349,7 +398,7 @@ async function playGame(signal) {
     board.movable = false; board.premover = null;
     for (const b of [hint, back, resign]) b.disabled = true;
     playSignal(score === 1 ? 'win' : 'end');
-    const how = !chess.isGameOver() ? 'You resigned.' : chess.isCheckmate() ? 'Checkmate.' : chess.isStalemate() ? 'Stalemate.' : chess.isThreefoldRepetition() ? 'The same position came up three times.' : chess.isInsufficientMaterial() ? 'Neither side has enough pieces left to checkmate.' : chess.isDrawByFiftyMoves() ? 'Fifty moves passed without a capture or pawn move.' : '';
+    const how = why ?? (!chess.isGameOver() ? 'You resigned.' : chess.isCheckmate() ? 'Checkmate.' : chess.isStalemate() ? 'Stalemate.' : chess.isThreefoldRepetition() ? 'The same position came up three times.' : chess.isInsufficientMaterial() ? 'Neither side has enough pieces left to checkmate.' : chess.isDrawByFiftyMoves() ? 'Fifty moves passed without a capture or pawn move.' : '');
     const diff = S.level - old;
     const d = h('dialog', { className: `result ${['lost', 'drawn', 'won'][score * 2]}` }, h('form', { method: 'dialog' },
       h('p', { className: 'result-title' }, ['You lost', 'Draw', 'You won'][score * 2]), h('p', { className: 'muted' }, how),
