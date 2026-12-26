@@ -12,7 +12,7 @@ const SHAPE = {
 const NAME = { p: 'pawn', n: 'knight', b: 'bishop', r: 'rook', q: 'queen', k: 'king' };
 export const pieceSvg = (type, color) => `<svg viewBox="0 0 45 45" class="piece ${color}" aria-hidden="true">${SHAPE[type]}${BASE}</svg>`;
 
-const BADGE = { brilliant: '!!', great: '!', best: '★', excellent: '✓', good: '✓', inaccuracy: '?!', mistake: '?', miss: '✕', blunder: '??' };
+const BADGE = { book: '<svg viewBox="0 0 24 24"><path d="M12 7C10 5.500 7 5 4 5.500V18c3-.500 6 0 8 1.500 2-1.500 5-2 8-1.500V5.500C17 5 14 5.500 12 7zM12 7v12"/></svg>', brilliant: '!!', great: '!', best: '★', excellent: '✓', good: '✓', inaccuracy: '?!', mistake: '?', miss: '✕', blunder: '??' };
 export const badgeHtml = cls => `<span class="badge ${cls}" aria-hidden="true">${BADGE[cls]}</span>`;
 
 const dist = (a, b) => Math.abs(a.charCodeAt(0) - b.charCodeAt(0)) + Math.abs(a[1] - b[1]);

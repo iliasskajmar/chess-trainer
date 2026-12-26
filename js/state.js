@@ -21,7 +21,7 @@ function playable(g) {
 }
 
 function goodAnalysis(a, g) {
-  const ok = a?.v === 2 && arr(a.evals).length === g.moves.length + 1 && a.evals.every(Number.isFinite) && arr(a.moves).length === g.moves.length &&
+  const ok = (a?.v === 2 || a?.v === 3) && arr(a.evals).length === g.moves.length + 1 && a.evals.every(Number.isFinite) && arr(a.moves).length === g.moves.length &&
     a.moves.every(m => m && typeof m.cls === 'string' && typeof m.text === 'string') && arr(a.scores).length === a.evals.length && Array.isArray(a.mistakes) &&
     a.mistakes.every(m => m && validateFen(str(m.fen)).ok && Number.isInteger(m.ply) && typeof m.text === 'string' && typeof m.best === 'string');
   return ok ? a : null;

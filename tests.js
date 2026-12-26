@@ -20,7 +20,7 @@ const L = (score, ...pv) => ({ score: typeof score === 'object' ? score : { cp: 
 await test('grading uses winning chances', () => {
   eq(C.winPct({ cp: 0 }), 50);
   eq([C.winPct({ mate: 2 }), C.winPct({ mate: -2 }), C.winPct({ mate: 0 })], [100, 0, 0]);
-  eq([9, 10, 20, 30].map(C.grade), ['good', 'inaccuracy', 'mistake', 'blunder']);
+  eq([9, 10, 20, 30].map(C.grade), ['inaccuracy', 'mistake', 'blunder', 'blunder']);
   eq(C.grade(C.winPct({ cp: 1000 }) - C.winPct({ cp: 900 })), 'good');
 });
 
@@ -190,6 +190,17 @@ await test('weak spots rank by cost, only count you, and split the game into par
   const p = C.weakSpots([long, long]);
   eq([p.phases.map(x => x.accuracy === null), p.weakest.id, p.phases[0].accuracy], [[false, false, true], 'middlegame', 100]);
 });
+await test('strengths only count your own moves and need real games', () => {
+  const start = new Chess().fen(), mv = (cls, san) => ({ cls, text: `${san} is good.` });
+  const g = (id, side, result, acc, moves, labels) => ({ id, side, result, startFen: start, moves, analysis: { accuracy: { w: acc, b: acc }, moves: labels } });
+  const long = Array.from({ length: 24 }, (_, i) => ['g1f3', 'g8f6', 'f3g1', 'f6g8'][i % 4]), good = long.map(() => mv('good', 'Nf3'));
+  const s = C.strengths([g('short', 'w', '1-0', 99, ['e2e4', 'e7e5'], [mv('great', 'e4'), mv('brilliant', 'e5')]), g('long', 'b', '0-1', 80, long, good.with(3, mv('brilliant', 'Ng8')).with(2, mv('brilliant', 'Ng1'))),
+    g('lost', 'w', '0-1', 60, ['e2e4', 'e7e5'], [mv('good', 'e4'), mv('good', 'e5')]), { ...g('new', 'w', '1-0', 1, [], []), analysis: null }]);
+  eq([s.all, s.w.won, s.b.won], [{ games: 3, won: 2, drawn: 0, accuracy: 79.7 }, 1, 1]);
+  eq([s.brilliant, s.great, s.shine.id, s.moments.map(m => [m.game, m.san, m.no])], [1, 1, 'long', [['long', 'Ng8', 2], ['short', 'e4', 1]]]);
+  eq([s.best, s.openings.map(o => [o.name, o.score])], [['long'], [['Open Game', 0.5]]]);
+  eq([C.strengths([]).shine, C.strengths([]).all.accuracy], [null, null]);
+});
 await test('every weak spot has puzzles that fit', async () => {
   const text = typeof process === 'object' ? (await import('node:fs')).readFileSync(new URL('./puzzles.txt', import.meta.url), 'utf8') : await (await fetch('puzzles.txt')).text(), all = parse(text);
   for (const t of Object.keys(C.LABEL)) if (t !== 'other' && !SPOTS[t]) throw new Error(`nothing for ${t}`);
@@ -204,24 +215,39 @@ await test('clock', () => {
   const c = { startFen: new Chess().fen(), moves: [], side: 'w', opp: 800 }, clock = { minutes: 5, w: 100, b: 200 };
   eq([cleanState({ current: { ...c, clock } }).current.clock, cleanState({ current: { ...c, clock: { minutes: 7, w: 1, b: 1 } } }).current.clock, cleanState({ current: c }).current.clock], [clock, null, null]);
 });
-await test('move labels', () => {
-  const start = new Chess().fen();
-  eq(C.classify(start, 'e2e4', { ...L(30, 'e2e4'), alt: L(25, 'd2d4') }, L(-30, 'e7e5'), null).cls, 'best');
-  eq(C.classify(start, 'd2d4', L(30, 'e2e4'), L(-25, 'd7d5'), null).cls, 'excellent');
-  eq(C.classify(start, 'g1h3', L(30, 'e2e4'), L(40, 'd7d5'), null).cls, 'good');
-  eq(C.classify(start, 'g1h3', L(30, 'e2e4'), L(100, 'd7d5'), null).cls, 'inaccuracy');
-  // Only move: the second best loses a lot.
-  eq(C.classify('6k1/5ppp/8/8/8/8/5PPP/3R2K1 w - - 0 1', 'd1d8', { ...L(300, 'd1d8'), alt: L(-200, 'g1f1') }, L({ mate: 0 }), null).cls, 'great');
-  // Same drop is a miss right after the opponent's mistake, a mistake otherwise.
+await test('move labels follow the limits Chess.com publishes', () => {
+  const start = new Chess().fen(), cls = (...a) => C.classify(...a).cls;
+  eq([1.9, 4.9, 5, 9.9, 10, 19.9, 20].map(C.grade), ['good', 'good', 'inaccuracy', 'inaccuracy', 'mistake', 'mistake', 'blunder']);
+  eq([cls(start, 'd2d4', L(30, 'e2e4'), L(-25, 'd7d5'), null), cls(start, 'h2h4', L(30, 'h2h4'), L(-30, 'e7e5'), null)], ['book', 'best']);
+  // 30 is about 52.8% for the mover; the reply scores below cost 1, 4, 6, 15 and 30 points.
+  eq([-19, 14, 36, 135, 300].map(cp => cls(start, 'g1h3', L(30, 'e2e4'), L(cp, 'd7d5'), null)), ['excellent', 'good', 'inaccuracy', 'mistake', 'blunder']);
+  // Only move: the second best loses a lot. Taking back is never great.
+  const only = [{ ...L(300, 'd1d8'), alt: L(-200, 'g1f1') }, L({ mate: 0 }), null, false], back = '6k1/5ppp/8/8/8/8/5PPP/3R2K1 w - - 0 1';
+  eq([cls(back, 'd1d8', ...only), cls(back, 'd1d8', ...only, 'a8d8')], ['great', 'best']);
+  // The same drop is a miss when the opponent had just handed over a win, a mistake otherwise.
   const fen = '4k3/8/8/3r4/8/8/4N3/4K3 w - - 0 1';
-  eq(C.classify(fen, 'e1f1', L(300, 'e2c3'), L(-40, 'e8d7'), 'blunder').cls, 'miss');
-  eq(C.classify(fen, 'e1f1', L(300, 'e2c3'), L(-40, 'e8d7'), 'good').cls, 'mistake');
+  eq([cls(fen, 'e1f1', L(300, 'e2c3'), L(-150, 'e8d7'), 'blunder'), cls(fen, 'e1f1', L(300, 'e2c3'), L(-150, 'e8d7'), 'good'), cls(fen, 'e1f1', L(100, 'e2c3'), L(20, 'e8d7'), 'blunder')], ['miss', 'mistake', 'mistake']);
+});
+await test('a bad label is checked again, once per position', async () => {
+  const g = { startFen: new Chess().fen(), side: 'w', moves: ['a2a4', 'h7h5', 'h2h4'] }, asked = [];
+  // The deeper look at a4 finds it even worse, and only that puts h5 in doubt.
+  const deep = [L(30, 'e2e4'), L(900, 'e7e5'), L(-900, 'e2e4')];
+  const r = await C.confirm(g, [L(30, 'e2e4'), L(300, 'e7e5'), L(-250, 'e2e4'), L(250, 'e7e5')], async at => { asked.push(at); return at.map(i => deep[i]); });
+  eq([asked, r.moves.map(m => m.cls)], [[[0, 1], [2]], ['blunder', 'excellent', 'excellent']]);
+});
+await test('older reviews get the new labels without a new search', () => {
+  const g = { id: 'g', startFen: new Chess().fen(), side: 'w', white: 'a', black: 'b', moves: ['e2e4', 'e7e5', 'g1h3'] }, lines = [L(30, 'e2e4'), L(-30, 'e7e5'), L(30, 'g1f3'), L(36, 'd7d5')];
+  const a = C.analyse(g, lines), old = { ...a, v: 2, moves: a.moves.map(m => ({ ...m, cls: 'good' })), accuracy: { w: 1, b: 1 } };
+  const now = C.relabel(cleanState({ games: [{ ...g, analysis: old }] }).games[0]);
+  eq([now.v, now.moves.map(m => m.cls), now.scores, now.accuracy], [3, ['book', 'book', 'inaccuracy'], a.scores, a.accuracy]);
 });
 await test('brilliant needs a real sacrifice', () => {
   // Greek gift: Bxh7+ gives a bishop for a pawn.
   const fen = 'r1bq1rk1/pppn1ppp/4p3/3pP3/1b1P4/2NB1N2/PPP2PPP/R2QK2R w KQ - 0 8';
   eq(C.classify(fen, 'd3h7', L(150, 'd3h7'), L(-160, 'g8h7'), null).cls, 'brilliant');
   eq(C.classify(fen, 'd3h7', L(150, 'd3h7'), L(200, 'g8h7'), null).cls === 'brilliant', false);
+  // It is not brilliant when you win easily without it.
+  eq(C.classify(fen, 'd3h7', { ...L({ mate: 3 }, 'd3h7'), alt: L(1200, 'e1g1') }, L({ mate: -2 }, 'g8h7'), null).cls, 'best');
   // Taking a pawn with a guarded bishop is no sacrifice.
   eq(C.classify('r1bqk2r/pppp1ppp/2n2n2/2b1p1N1/2B1P3/8/PPPP1PPP/RNBQK2R w KQkq - 6 5', 'c4f7', L(150, 'c4f7'), L(-160, 'e8e7'), null).cls, 'best');
 });

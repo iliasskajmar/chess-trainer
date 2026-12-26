@@ -1,6 +1,7 @@
 // Pure logic: grading, explanations, level and puzzle schedule. No DOM, no engine.
 // A "line" is {score: {cp} | {mate}, pv: [uci]}, scored for the side to move.
 import { Chess } from '../vendor/chess.js';
+import { inBook, openingName } from './names.js';
 
 const VALUE = { p: 1, n: 3, b: 3, r: 5, q: 9, k: 0 };
 const NAME = { p: 'pawn', n: 'knight', b: 'bishop', r: 'rook', q: 'queen', k: 'king' };
@@ -20,7 +21,9 @@ export function winPct({ cp, mate }) {
   return 100 / (1 + Math.exp(-0.00368208 * cp));
 }
 
-export const grade = drop => drop >= 30 ? 'blunder' : drop >= 20 ? 'mistake' : drop >= 10 ? 'inaccuracy' : 'good';
+// The limits Chess.com publishes for its labels, in winning chances lost (0-100):
+// https://support.chess.com/en/articles/8572705-how-are-moves-classified-what-is-a-blunder-or-brilliant-and-more
+export const grade = drop => drop >= 20 ? 'blunder' : drop >= 10 ? 'mistake' : drop >= 5 ? 'inaccuracy' : 'good';
 
 export function sanLine(fen, pv, max = 6) {
   const c = new Chess(fen);
@@ -176,15 +179,17 @@ export function hints(fen, line) {
 
 export const neg = s => s.mate !== undefined ? { mate: -s.mate } : { cp: -s.cp };
 
-// Move labels, best first. Thresholds are losses in winning chances (0-100).
-export const CLASSES = ['brilliant', 'great', 'best', 'excellent', 'good', 'inaccuracy', 'mistake', 'miss', 'blunder'];
+// Move labels, in the order Chess.com lists them.
+export const CLASSES = ['brilliant', 'great', 'book', 'best', 'excellent', 'good', 'inaccuracy', 'mistake', 'miss', 'blunder'];
 export const BAD = ['mistake', 'miss', 'blunder'];
 
-// The moved piece can be won, and it is worth more than what it took.
+// A piece can be won after this move, and it is worth more than what the move took.
+// It is the piece that moved, or one that was safe before.
 function sacrifice(fen, uci) {
-  const c = new Chess(fen), m = c.move(toMove(uci));
-  if ('pk'.includes(m.piece)) return false;
-  return exchange(c, m.to) - (m.captured ? VALUE[m.captured] : 0) >= 2;
+  const c = new Chess(fen), m = c.move(toMove(uci)), took = m.captured ? VALUE[m.captured] : 0;
+  const was = new Chess(fen), foe = m.color === 'w' ? 'b' : 'w';
+  return c.board().flat().some(p => p && p.color === m.color && !'pk'.includes(p.type) && exchange(c, p.square) - took >= 2 &&
+    (p.square === m.to || !was.attackers(p.square, foe).length));
 }
 
 const idea = t => !t ? '' : {
@@ -226,19 +231,24 @@ function praise(fen, uci, san, before, after, cls, bestSan) {
   return [head, why].filter(Boolean).join(' ');
 }
 
-// One move, from the mover's side. `prev` is the label of the opponent's last move.
-export function classify(fen, uci, before, after, prev, them = false) {
-  const san = new Chess(fen).move(toMove(uci)).san, best = before.pv[0];
+// One move, from the mover's side. `prev` is the label of the opponent's last move, and `last` that move itself.
+// Chess.com also adjusts its labels to the player's rating, but does not publish how, so this does not.
+export function classify(fen, uci, before, after, prev, them = false, last = '') {
+  const next = new Chess(fen), san = next.move(toMove(uci)).san, best = before.pv[0];
+  if (inBook(next.fen())) return { cls: 'book', drop: 0, san, text: `${san} is a book move. Strong players know this opening move.` };
   const bestSan = new Chess(fen).move(toMove(best)).san;
   const me = winPct(before.score), mine = 100 - winPct(after.score);
   const drop = uci === best ? 0 : Math.max(0, me - mine);
+  // Without this move: the second best if it was the best, else the best.
+  const without = uci !== best ? me : before.alt ? winPct(before.alt.score) : null;
+  const retakes = last.slice(2, 4) === uci.slice(2, 4); // taking back is too obvious to be great
   let cls;
-  if (drop <= 2 && me < 97 && mine >= 50 && sacrifice(fen, uci)) cls = 'brilliant';
-  else if (uci === best && before.alt && me - winPct(before.alt.score) >= 15 && me >= 15 && me < 97) cls = 'great';
+  if (drop < 2 && (without ?? me) < 97 && mine >= 50 && sacrifice(fen, uci)) cls = 'brilliant';
+  else if (uci === best && without !== null && me - without >= 10 && me >= 40 && without < 80 && !retakes) cls = 'great';
   else if (uci === best) cls = 'best';
   else if (drop < 2) cls = 'excellent';
-  else if (drop < 10) cls = 'good';
-  else if (BAD.includes(prev) && drop >= 10 && mine >= 30) cls = 'miss';
+  else if (drop < 5) cls = 'good';
+  else if (BAD.includes(prev) && drop >= 10 && me >= 65 && mine >= 30) cls = 'miss'; // the win was there
   else cls = grade(drop);
   if (!BAD.includes(cls) && cls !== 'inaccuracy') return { cls, drop, san, text: praise(fen, uci, san, before, after, cls, bestSan) };
   const e = explain(fen, uci, before, after, them);
@@ -265,14 +275,36 @@ export function analyse(game, lines) {
   game.moves.forEach((uci, i) => {
     const fen = c.fen(), side = c.turn();
     c.move(toMove(uci));
-    const r = classify(fen, uci, lines[i], lines[i + 1], prev, side !== game.side);
+    const r = classify(fen, uci, lines[i], lines[i + 1], prev, side !== game.side, game.moves[i - 1]);
     prev = r.cls;
     drops[side].push(r.drop);
     moves.push({ cls: r.cls, text: r.text, best: lines[i].pv[0] });
     if (side === game.side && BAD.includes(r.cls))
       mistakes.push({ grade: r.cls, type: r.type, text: r.text, drop: Math.round(r.drop), ply: i, fen, san: r.san, best: lines[i].pv[0] });
   });
-  return { v: 2, evals, scores, moves, mistakes, accuracy: { w: accuracy(drops.w), b: accuracy(drops.b) }, best: lines.map(l => l.pv) };
+  return { v: 3, evals, scores, moves, mistakes, accuracy: { w: accuracy(drops.w), b: accuracy(drops.b) }, best: lines.map(l => l.pv) };
+}
+
+// A quick search can miss a deep combination and call a winning move a blunder. So the positions around each bad
+// move are searched again, deeper, before the label counts. That can put a new move in doubt, hence the loop.
+export async function confirm(game, lines, deeper) {
+  const sure = new Set();
+  for (;;) {
+    const result = analyse(game, lines);
+    const spots = [...new Set(result.moves.flatMap((m, i) => BAD.includes(m.cls) ? [i, i + 1] : []))].filter(i => !sure.has(i));
+    if (!spots.length) return result;
+    (await deeper(spots)).forEach((line, k) => { lines[spots[k]] = line; sure.add(spots[k]); });
+  }
+}
+
+// Gives a review from before the Chess.com limits its new labels, from the numbers it already has.
+export function relabel(game) {
+  const old = game.analysis, black = new Chess(game.startFen).turn() === 'b';
+  const lines = old.scores.map((s, i) => ({ score: (i % 2 === 1) === black ? s : neg(s), pv: old.best[i] ?? [] }));
+  const now = analyse(game, lines);
+  // Those reviews did not keep the second best move, which 'great' needs.
+  old.moves.forEach((m, i) => { if (m.cls === 'great' && now.moves[i].cls === 'best') now.moves[i] = m; });
+  return { ...now, best: old.best };
 }
 
 // Which part of the game a position belongs to: few pieces left is an endgame, else the first ten moves are the opening.
@@ -302,6 +334,35 @@ export function weakSpots(games) {
   const { other, ...known } = themes; // mistakes without a clear theme are listed apart
   return { games: done.length, other, themes: Object.values(known).sort((a, b) => b.cost - a.cost), phases,
     weakest: phases.filter(p => p.accuracy !== null).sort((a, b) => a.accuracy - b.accuracy)[0] };
+}
+
+const points = g => g.result === '1/2-1/2' ? 0.5 : g.result === (g.side === 'w' ? '1-0' : '0-1') ? 1 : 0;
+const average = list => list.length ? Math.round(list.reduce((a, b) => a + b) / list.length * 10) / 10 : null;
+
+// What the player does well over all their reviewed games.
+export function strengths(games) {
+  const done = games.filter(g => g.analysis && g.side), openings = {}, moments = [];
+  const sum = list => ({ games: list.length, won: list.filter(g => points(g) === 1).length, drawn: list.filter(g => points(g) === 0.5).length,
+    accuracy: average(list.map(g => g.analysis.accuracy[g.side]).filter(a => a !== null)) });
+  for (const g of done) {
+    const c = new Chess(g.startFen), odd = c.turn() === g.side ? 0 : 1, first = c.moveNumber(), black = c.turn() === 'b' ? 1 : 0;
+    g.analysis.moves.forEach((m, i) => {
+      if (i % 2 === odd && (m.cls === 'brilliant' || m.cls === 'great'))
+        moments.push({ game: g.id, ply: i, cls: m.cls, san: m.text.split(' ')[0], no: first + Math.floor((i + black) / 2) }); // every text starts with the move
+    });
+    const name = openingName(g.moves.slice(0, 16).map(u => c.move(toMove(u)).san)).split(':')[0];
+    if (name) (openings[name] ??= []).push(g);
+  }
+  const count = (cls, id) => moments.filter(m => m.cls === cls && (!id || m.game === id)).length;
+  const shine = done.map(g => ({ id: g.id, brilliant: count('brilliant', g.id), great: count('great', g.id) }))
+    .sort((a, b) => b.brilliant - a.brilliant || b.great - a.great)[0];
+  return { all: sum(done), w: sum(done.filter(g => g.side === 'w')), b: sum(done.filter(g => g.side === 'b')),
+    brilliant: count('brilliant'), great: count('great'), shine: shine?.brilliant + shine?.great ? shine : null,
+    moments: moments.sort((a, b) => (a.cls === 'great') - (b.cls === 'great')).slice(0, 6), // sort keeps the newest games first
+    // A handful of moves is too short to call a game good.
+    best: done.filter(g => g.analysis.accuracy[g.side] !== null && g.moves.length >= 20).sort((a, b) => b.analysis.accuracy[b.side] - a.analysis.accuracy[a.side]).slice(0, 3).map(g => g.id),
+    openings: Object.entries(openings).filter(([, l]) => l.length > 1).map(([name, l]) => ({ name, score: l.reduce((n, g) => n + points(g), 0) / l.length, ...sum(l) }))
+      .sort((a, b) => b.score - a.score || b.games - a.games).slice(0, 3) };
 }
 
 export function newLevel(level, opponent, score) {

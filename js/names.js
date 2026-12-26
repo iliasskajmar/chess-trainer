@@ -1,5 +1,6 @@
 // Names of common openings. A position keeps the last name it reached, whatever the move order.
 import { Chess } from '../vendor/chess.js';
+import { OPENINGS, steps } from './openings.js';
 
 const NAMES = `
 e4|King's Pawn Opening
@@ -155,18 +156,28 @@ g4|Grob Opening`;
 // The same position counts as the same, however many moves it took.
 export const place = fen => fen.split(' ').slice(0, 4).join(' ');
 
-let known;
+let known, book;
+function learn() {
+  known = new Map(); book = new Set();
+  const play = (moves, name) => {
+    const c = new Chess();
+    for (const san of moves) { c.move(san); book.add(place(c.fen())); }
+    if (name) known.set(place(c.fen()), name);
+  };
+  for (const row of NAMES.trim().split('\n')) { const [moves, name] = row.split('|'); play(moves.split(' '), name); }
+  for (const o of OPENINGS) for (const l of o.lines) play(steps(o, l).map(s => s.san));
+}
+
 export function openingName(sans) {
-  if (!known) {
-    known = new Map();
-    for (const row of NAMES.trim().split('\n')) {
-      const [moves, name] = row.split('|'), c = new Chess();
-      for (const san of moves.split(' ')) c.move(san);
-      known.set(place(c.fen()), name);
-    }
-  }
+  if (!known) learn();
   const c = new Chess();
   let name = '';
   for (const san of sans) { c.move(san); name = known.get(place(c.fen())) ?? name; }
   return name;
+}
+
+// Positions reached by the openings above and by the lines you can learn here.
+export function inBook(fen) {
+  if (!known) learn();
+  return book.has(place(fen));
 }
