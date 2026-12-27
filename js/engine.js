@@ -56,17 +56,17 @@ export function createEngine(port) {
 }
 
 // Analyses many positions with several engines at once. `engines` lists functions fen => Promise.
-// Neighbouring positions stay on one engine, because it remembers what it just looked at.
-export async function analyseAll(fens, engines, onDone = () => {}) {
-  const lines = [], RUN = 4;
+// Neighbouring positions stay on one engine, `run` at a time and the last one first, because it remembers what it just looked at.
+export async function analyseAll(fens, engines, onDone = () => {}, run = 8) {
+  const lines = [];
   let next = 0, done = 0;
   const one = async (engine, i) => { lines[i] = await engine(fens[i]); onDone(++done); };
   await Promise.all(engines.map(async (engine, k) => {
     try {
       while (next < fens.length) {
         const from = next;
-        next += RUN;
-        for (let i = from; i < Math.min(from + RUN, fens.length); i++) await one(engine, i);
+        next += run;
+        for (let i = Math.min(from + run, fens.length) - 1; i >= from; i--) await one(engine, i);
       }
     } catch (e) { if (k === 0 || e.name === 'AbortError') throw e; } // a helper that fails leaves its work to the first engine
   }));

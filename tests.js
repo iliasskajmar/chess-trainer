@@ -1,7 +1,7 @@
 // Run in a browser (tests.html) or with: node tests.js
 import { Chess } from './vendor/chess.js';
 import * as C from './js/coach.js';
-import { splitPgn, parseGame, parseMany, fetchGames } from './js/importer.js';
+import { splitPgn, parseGame, parseMany, fetchGames, isBot } from './js/importer.js';
 import { analyseAll, pickMove } from './js/engine.js';
 import { OPENINGS, steps } from './js/openings.js';
 import { cleanState } from './js/state.js';
@@ -92,12 +92,23 @@ await test('PGN with clocks, variations and NAGs', () => {
   eq([g.side, g.date, g.speed], ['b', '2024-01-02', 'blitz']);
   eq(parseGame(PGN, 'someone').side, null);
 });
-await test('many games, duplicates, variants and broken text', () => {
+await test('many games, duplicates, variants and broken text', async () => {
   const other = PGN.replace('3. Bb5', '3. Bc4'), variant = `[Variant "Atomic"]\n${PGN}`, broken = '[Event "X"]\n\n1. e4 e5 2. Ke5 1-0';
-  const r = parseMany([PGN, other, PGN, variant, broken].join('\n\n'), 'Ann');
+  const r = await parseMany([PGN, other, PGN, variant, broken].join('\n\n'), 'Ann');
   eq([r.games.length, r.skipped.length], [2, 3]);
-  eq(parseMany(PGN, 'Ann', r.games).games.length, 0);
+  eq((await parseMany(PGN, 'Ann', r.games)).games.length, 0);
   eq(splitPgn('').length, 0);
+});
+await test('games against bots are left out', async () => {
+  const bots = ['[Event "Vs. Computer"]', '[Event "A"]\n[WhiteTitle "BOT"]'].map(t => PGN.replace('[Event "A"]', t)).concat(PGN.replace('"Bob"', '"lichess AI level 3"'));
+  const r = await parseMany([PGN, ...bots].join('\n\n'), 'Ann');
+  eq([r.games.length, r.skipped], [1, bots.map(() => 'played against a bot')]);
+  eq(['Club bot 800', 'lichess AI level 3', 'Botvinnik', 'botboy'].map(isBot), [true, true, false, false]);
+});
+await test('puzzles from your own games are dropped, missed Lichess puzzles stay', () => {
+  const c = new Chess(), fens = ['e4', 'e5', 'Nf3', 'Nc6'].map(m => { c.move(m); return c.fen(); }), p = (fen, type) => ({ fen, type, stage: 0, due: 0, done: false });
+  const s = cleanState({ games: [{ analysis: { mistakes: [{ fen: fens[1] }] } }], puzzles: [p(fens[0], 'fork'), p(fens[1], ''), p(fens[2], ''), p(fens[3])] });
+  eq(s.puzzles.map(x => x.fen), [fens[2], fens[3]]);
 });
 await test('custom starting position', () => {
   const fen = '4k3/8/8/8/8/8/4P3/4K3 w - - 0 1';
@@ -115,8 +126,12 @@ await test('site errors become clear messages', async () => {
     await throws(() => fetchGames('chesscom', 'someone'), /internet/);
     await throws(() => fetchGames('lichess', '../x'), /username/);
     globalThis.fetch = async u => ({ ok: true, status: 200, json: async () => u.endsWith('archives') ? { archives: ['m1', 'm2'] } : { games: [{ rules: 'chess', pgn: PGN }, { rules: 'crazyhouse', pgn: PGN }] } });
-    const r = parseMany(await fetchGames('chesscom', 'Ann'), 'Ann');
+    const r = await parseMany(await fetchGames('chesscom', 'Ann'), 'Ann');
     eq([r.games.length, r.skipped.length], [1, 3]);
+    const asked = [];
+    globalThis.fetch = async u => { asked.push(u); return { ok: true, status: 200, json: async () => u.endsWith('archives') ? { archives: Array.from({ length: 40 }, (_, i) => `m${i}`) } : { games: [{ rules: 'chess', pgn: PGN }] } }; };
+    await fetchGames('chesscom', 'Ann', undefined, 2000);
+    eq([asked.length, asked[1], asked.at(-1)], [41, 'm39', 'm0']); // every month, newest first
   } finally { globalThis.fetch = real; }
 });
 
@@ -233,7 +248,7 @@ await test('a bad label is checked again, once per position', async () => {
   // The deeper look at a4 finds it even worse, and only that puts h5 in doubt.
   const deep = [L(30, 'e2e4'), L(900, 'e7e5'), L(-900, 'e2e4')];
   const r = await C.confirm(g, [L(30, 'e2e4'), L(300, 'e7e5'), L(-250, 'e2e4'), L(250, 'e7e5')], async at => { asked.push(at); return at.map(i => deep[i]); });
-  eq([asked, r.moves.map(m => m.cls)], [[[0, 1], [2]], ['blunder', 'excellent', 'excellent']]);
+  eq([asked, r.moves.map(m => m.cls), r.phases], [[[0, 1], [2]], ['blunder', 'excellent', 'excellent'], 'ooo']);
 });
 await test('older reviews get the new labels without a new search', () => {
   const g = { id: 'g', startFen: new Chess().fen(), side: 'w', white: 'a', black: 'b', moves: ['e2e4', 'e7e5', 'g1h3'] }, lines = [L(30, 'e2e4'), L(-30, 'e7e5'), L(30, 'g1f3'), L(36, 'd7d5')];
@@ -250,6 +265,11 @@ await test('brilliant needs a real sacrifice', () => {
   eq(C.classify(fen, 'd3h7', { ...L({ mate: 3 }, 'd3h7'), alt: L(1200, 'e1g1') }, L({ mate: -2 }, 'g8h7'), null).cls, 'best');
   // Taking a pawn with a guarded bishop is no sacrifice.
   eq(C.classify('r1bqk2r/pppp1ppp/2n2n2/2b1p1N1/2B1P3/8/PPPP1PPP/RNBQK2R w KQkq - 6 5', 'c4f7', L(150, 'c4f7'), L(-160, 'e8e7'), null).cls, 'best');
+});
+await test('leaving an attacked piece can be brilliant, when the move matters', () => {
+  // From a real game: Nc6 leaves the rook on d7 to the bishop, because Ne7+ comes next.
+  const fen = '2r3k1/3R4/5pp1/rP2Nb1p/P2P4/4PP1P/6P1/R5K1 w - - 0 1', cls = (alt, after) => C.classify(fen, 'e5c6', { ...L(650, 'e5c6'), alt: L(alt, 'd7e7') }, L(after, 'a5a4'), null).cls;
+  eq([cls(450, -650), cls(640, -650), cls(450, 200)], ['brilliant', 'best', 'best']);
 });
 await test('accuracy', () => {
   eq(C.accuracy([]), null);

@@ -29,6 +29,7 @@ function goodAnalysis(a, g) {
 
 export function cleanState(raw) {
   const s = raw && typeof raw === 'object' ? raw : {}, c = s.current;
+  const own = new Set(arr(s.games).flatMap(g => arr(g?.analysis?.mistakes).map(m => m?.fen)));
   return {
     level: num(s.level), coach: s.coach !== false, minutes: MINUTES.includes(s.minutes) ? s.minutes : 0, solved: num(s.solved) ?? 0, streak: num(s.streak) ?? 0,
     history: arr(s.history).filter(x => x && num(x.t) !== null && num(x.level) !== null).slice(-50),
@@ -40,21 +41,63 @@ export function cleanState(raw) {
     games: arr(s.games).filter(g => g && str(g.id) && Array.isArray(g.moves) && playable(g)).map(g => ({
       id: g.id, white: str(g.white), black: str(g.black), whiteElo: num(g.whiteElo), blackElo: num(g.blackElo),
       result: str(g.result), date: str(g.date), speed: str(g.speed), opening: str(g.opening), side: side(g.side),
-      url: /^https:\/\//.test(str(g.url)) ? g.url : null, startFen: g.startFen, moves: g.moves, analysis: goodAnalysis(g.analysis, g),
+      url: /^https:\/\//.test(str(g.url)) ? g.url : null, startFen: g.startFen, moves: g.moves, added: g.added === true, analysis: goodAnalysis(g.analysis, g),
     })),
-    puzzles: arr(s.puzzles).filter(p => p && !OLD_STARTERS.has(p.fen) && validateFen(str(p.fen)).ok && Number.isInteger(p.stage) && p.stage >= 0 && num(p.due) !== null)
-      .map(p => ({ fen: p.fen, type: str(p.type), stage: p.stage, due: p.due, done: p.done === true })),
+    // Puzzles made from your own games are gone. They had a type, or stand in the mistakes of a game.
+    puzzles: arr(s.puzzles).filter(p => p && !p.type && !own.has(p.fen) && !OLD_STARTERS.has(p.fen) && validateFen(str(p.fen)).ok && Number.isInteger(p.stage) && p.stage >= 0 && num(p.due) !== null)
+      .map(p => ({ fen: p.fen, stage: p.stage, due: p.due, done: p.done === true })),
     current: c && Array.isArray(c.moves) && side(c.side) && num(c.opp) && playable(c)
       ? { startFen: c.startFen, moves: c.moves, side: c.side, opp: c.opp, assisted: c.assisted === true,
         clock: MINUTES.includes(c.clock?.minutes) && num(c.clock.w) !== null && num(c.clock.b) !== null ? { minutes: c.clock.minutes, w: c.clock.w, b: c.clock.b } : null } : null,
   };
 }
 
-export function load() {
+// Games live in IndexedDB, one record each, because hundreds of reviews do not fit in localStorage (5 MB).
+// Everything else, and the order of the games, stays in localStorage.
+let db = null;
+const written = new Map(); // id: what was last written, to only write what changed
+const mark = g => [g, g.analysis, g.side, g.added];
+const wait = r => new Promise((ok, no) => { r.onsuccess = () => ok(r.result); r.onerror = () => no(r.error); });
+
+export async function load() {
   const text = localStorage.getItem(KEY);
-  if (!text) return cleanState(null);
-  try { return cleanState(JSON.parse(text)); }
-  catch { localStorage.setItem(KEY + '-damaged', text); return cleanState(null); }
+  let raw = null;
+  try { raw = JSON.parse(text); } catch { localStorage.setItem(KEY + '-damaged', text); }
+  const s = cleanState(raw);
+  try {
+    const open = indexedDB.open(KEY, 1);
+    open.onupgradeneeded = () => open.result.createObjectStore('games', { keyPath: 'id' });
+    db = await wait(open);
+    const saved = await wait(db.transaction('games').objectStore('games').getAll());
+    for (const g of saved) written.set(g.id, mark(g));
+    const old = new Set(s.games.map(g => g.id)), at = new Map(arr(raw?.order).map((id, i) => [id, i]));
+    s.games.push(...saved.filter(g => !old.has(g.id)).sort((a, b) => (at.get(a.id) ?? Infinity) - (at.get(b.id) ?? Infinity) || 0));
+    if (old.size) { await writeGames(s.games); await save(s); } // games from before: leave the old copy until the new one is safe
+  } catch { db = null; } // no IndexedDB here: everything stays in localStorage, as before
+  return s;
 }
 
-export const save = s => localStorage.setItem(KEY, JSON.stringify(s));
+async function writeGames(games) {
+  const ids = new Set(games.map(g => g.id)), gone = [...written.keys()].filter(id => !ids.has(id));
+  const changed = games.filter(g => { const w = written.get(g.id); return !w || mark(g).some((v, i) => v !== w[i]); });
+  if (!changed.length && !gone.length) return;
+  for (const g of changed) written.set(g.id, mark(g));
+  for (const id of gone) written.delete(id);
+  try {
+    const tx = db.transaction('games', 'readwrite'), store = tx.objectStore('games');
+    for (const g of changed) store.put(g);
+    for (const id of gone) store.delete(id);
+    await new Promise((ok, no) => { tx.oncomplete = ok; tx.onabort = () => no(tx.error); });
+  } catch (e) {
+    for (const g of changed) written.set(g.id, []); // try again at the next save
+    for (const id of gone) written.set(id, []);
+    throw e;
+  }
+}
+
+export async function save(s) {
+  if (!db) return localStorage.setItem(KEY, JSON.stringify(s));
+  const { games, ...rest } = s;
+  localStorage.setItem(KEY, JSON.stringify({ ...rest, order: games.map(g => g.id) }));
+  await writeGames(games);
+}

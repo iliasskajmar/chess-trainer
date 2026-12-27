@@ -40,13 +40,15 @@ function material(chess, color) {
 
 // Most the side to move can win by capturing on one square. Legal moves only, so pins count.
 function exchange(chess, square) {
-  const takes = chess.moves({ verbose: true }).filter(m => m.to === square && m.captured)
-    .sort((a, b) => VALUE[a.piece] - VALUE[b.piece])[0];
-  if (!takes) return 0;
-  chess.move(takes);
-  const gain = VALUE[takes.captured] - exchange(chess, square);
-  chess.undo();
-  return Math.max(0, gain);
+  const target = chess.get(square), from = target ? chess.attackers(square, chess.turn()) : [];
+  if (!from.length || target.color === chess.turn()) return 0;
+  for (const f of from.sort((a, b) => VALUE[chess.get(a).type] - VALUE[chess.get(b).type])) {
+    try { chess.move({ from: f, to: square, promotion: 'q' }); } catch { continue; } // pinned, or the king is in check
+    const gain = VALUE[target.type] - exchange(chess, square);
+    chess.undo();
+    return Math.max(0, gain);
+  }
+  return 0;
 }
 
 // Material the first mover gains along the line, measured once captures stop.
@@ -183,13 +185,14 @@ export const neg = s => s.mate !== undefined ? { mate: -s.mate } : { cp: -s.cp }
 export const CLASSES = ['brilliant', 'great', 'book', 'best', 'excellent', 'good', 'inaccuracy', 'mistake', 'miss', 'blunder'];
 export const BAD = ['mistake', 'miss', 'blunder'];
 
-// A piece can be won after this move, and it is worth more than what the move took.
-// It is the piece that moved, or one that was safe before.
+// A piece can be won after this move, and it is worth more than what the move took. 'offered' is the piece that
+// moved, or one that was safe before; 'left' is one that was under attack already and is left there.
 function sacrifice(fen, uci) {
   const c = new Chess(fen), m = c.move(toMove(uci)), took = m.captured ? VALUE[m.captured] : 0;
   const was = new Chess(fen), foe = m.color === 'w' ? 'b' : 'w';
-  return c.board().flat().some(p => p && p.color === m.color && !'pk'.includes(p.type) && exchange(c, p.square) - took >= 2 &&
-    (p.square === m.to || !was.attackers(p.square, foe).length));
+  const given = c.board().flat().filter(p => p && p.color === m.color && !'pk'.includes(p.type) && exchange(c, p.square) - took >= 2);
+  if (!given.length) return null;
+  return given.some(p => p.square === m.to || !was.attackers(p.square, foe).length) ? 'offered' : was.isCheck() ? null : 'left';
 }
 
 const idea = t => !t ? '' : {
@@ -242,18 +245,21 @@ export function classify(fen, uci, before, after, prev, them = false, last = '')
   // Without this move: the second best if it was the best, else the best.
   const without = uci !== best ? me : before.alt ? winPct(before.alt.score) : null;
   const retakes = last.slice(2, 4) === uci.slice(2, 4); // taking back is too obvious to be great
+  const gives = drop < 10 && mine >= 40 && (without ?? me) < 97 ? sacrifice(fen, uci) : null;
+  // Leaving a piece under attack is often just a trade or a threat of your own, so there the move has to matter.
+  const pays = drop < 2 && mine >= 50 && (gives === 'offered' || gives === 'left' && uci === best && me - without >= 5);
   let cls;
-  if (drop < 2 && (without ?? me) < 97 && mine >= 50 && sacrifice(fen, uci)) cls = 'brilliant';
+  if (pays) cls = 'brilliant';
   else if (uci === best && without !== null && me - without >= 10 && me >= 40 && without < 80 && !retakes) cls = 'great';
   else if (uci === best) cls = 'best';
   else if (drop < 2) cls = 'excellent';
   else if (drop < 5) cls = 'good';
   else if (BAD.includes(prev) && drop >= 10 && me >= 65 && mine >= 30) cls = 'miss'; // the win was there
   else cls = grade(drop);
-  if (!BAD.includes(cls) && cls !== 'inaccuracy') return { cls, drop, san, text: praise(fen, uci, san, before, after, cls, bestSan) };
+  if (!BAD.includes(cls) && cls !== 'inaccuracy') return { cls, drop, san, doubt: !!gives, text: praise(fen, uci, san, before, after, cls, bestSan) };
   const e = explain(fen, uci, before, after, them);
   const lead = cls === 'miss' ? `${san} misses the chance to punish the last move.` : `${san} is ${cls === 'inaccuracy' ? 'an inaccuracy' : `a ${cls}`}.`;
-  return { cls, drop, san, type: e.type, text: `${lead} ${e.text}` };
+  return { cls, drop, san, type: e.type, doubt: !!gives || BAD.includes(cls), text: `${lead} ${e.text}` };
 }
 
 // Per-move accuracy from the loss in winning chances, then a mean that punishes big mistakes.
@@ -266,8 +272,11 @@ export function accuracy(drops) {
 }
 
 // lines[i] is the best line (with .alt, the second best) in the position after i moves.
-export function analyse(game, lines) {
+// `rated` keeps what each move got, so a second round only looks at moves whose lines changed.
+export function analyse(game, lines, rated = []) {
   const c = new Chess(game.startFen), first = c.turn(), moves = [], mistakes = [], drops = { w: [], b: [] };
+  const sans = [];
+  let phases = '';
   const whiteToMove = i => (first === 'w') === (i % 2 === 0);
   const evals = lines.map((l, i) => Math.round(whiteToMove(i) ? winPct(l.score) : 100 - winPct(l.score)));
   const scores = lines.map((l, i) => whiteToMove(i) ? l.score : neg(l.score));
@@ -275,23 +284,28 @@ export function analyse(game, lines) {
   game.moves.forEach((uci, i) => {
     const fen = c.fen(), side = c.turn();
     c.move(toMove(uci));
-    const r = classify(fen, uci, lines[i], lines[i + 1], prev, side !== game.side, game.moves[i - 1]);
+    const old = rated[i], same = old?.before === lines[i] && old.after === lines[i + 1] && BAD.includes(old.prev) === BAD.includes(prev);
+    const r = same ? old.r : classify(fen, uci, lines[i], lines[i + 1], prev, side !== game.side, game.moves[i - 1]);
+    rated[i] = { before: lines[i], after: lines[i + 1], prev, r };
+    phases += phase(fen)[0];
+    sans.push(r.san);
     prev = r.cls;
     drops[side].push(r.drop);
     moves.push({ cls: r.cls, text: r.text, best: lines[i].pv[0] });
     if (side === game.side && BAD.includes(r.cls))
       mistakes.push({ grade: r.cls, type: r.type, text: r.text, drop: Math.round(r.drop), ply: i, fen, san: r.san, best: lines[i].pv[0] });
   });
-  return { v: 3, evals, scores, moves, mistakes, accuracy: { w: accuracy(drops.w), b: accuracy(drops.b) }, best: lines.map(l => l.pv) };
+  return { v: 3, evals, scores, moves, mistakes, phases, opening: openingName(sans.slice(0, 16)), accuracy: { w: accuracy(drops.w), b: accuracy(drops.b) }, best: lines.map(l => l.pv) };
 }
 
 // A quick search can miss a deep combination and call a winning move a blunder. So the positions around each bad
-// move are searched again, deeper, before the label counts. That can put a new move in doubt, hence the loop.
+// move and each sacrifice are searched again, deeper, before the label counts. That can put a new move in doubt,
+// hence the loop.
 export async function confirm(game, lines, deeper) {
-  const sure = new Set();
+  const sure = new Set(), rated = [];
   for (;;) {
-    const result = analyse(game, lines);
-    const spots = [...new Set(result.moves.flatMap((m, i) => BAD.includes(m.cls) ? [i, i + 1] : []))].filter(i => !sure.has(i));
+    const result = analyse(game, lines, rated);
+    const spots = [...new Set(rated.flatMap((x, i) => x.r.doubt ? [i, i + 1] : []))].filter(i => !sure.has(i));
     if (!spots.length) return result;
     (await deeper(spots)).forEach((line, k) => { lines[spots[k]] = line; sure.add(spots[k]); });
   }
@@ -313,15 +327,23 @@ export function phase(fen) {
   return board.match(/[nbrq]/gi)?.length > 6 ? (+no <= 10 ? 'opening' : 'middlegame') : 'endgame';
 }
 
+// One letter for each move. Older reviews did not keep it, so there the game is played through once.
+const PHASE = { o: 'opening', m: 'middlegame', e: 'endgame' }, played = new WeakMap();
+function phasesOf(g) {
+  if (g.analysis.phases) return g.analysis.phases;
+  if (!played.has(g.analysis)) {
+    const c = new Chess(g.startFen);
+    played.set(g.analysis, g.moves.map(u => { const p = phase(c.fen())[0]; c.move(toMove(u)); return p; }).join(''));
+  }
+  return played.get(g.analysis);
+}
+
 // What costs the player most over all their reviewed games. `cost` is winning chances lost.
 export function weakSpots(games) {
   const themes = {}, drops = { opening: [], middlegame: [], endgame: [] }, done = games.filter(g => g.analysis && g.side);
   for (const g of done) {
-    const c = new Chess(g.startFen), { evals, mistakes } = g.analysis;
-    g.moves.forEach((uci, i) => {
-      if (c.turn() === g.side) drops[phase(c.fen())].push(Math.max(0, (evals[i] - evals[i + 1]) * (g.side === 'w' ? 1 : -1)));
-      c.move(toMove(uci));
-    });
+    const { evals, mistakes } = g.analysis, odd = g.startFen.split(' ')[1] === g.side ? 0 : 1, parts = phasesOf(g);
+    for (let i = odd; i < g.moves.length; i += 2) drops[PHASE[parts[i]]].push(Math.max(0, (evals[i] - evals[i + 1]) * (g.side === 'w' ? 1 : -1)));
     for (const m of mistakes) {
       if (!LABEL[m.type]) continue;
       const t = themes[m.type] ??= { id: m.type, count: 0, cost: 0, moments: [] };
@@ -350,7 +372,7 @@ export function strengths(games) {
       if (i % 2 === odd && (m.cls === 'brilliant' || m.cls === 'great'))
         moments.push({ game: g.id, ply: i, cls: m.cls, san: m.text.split(' ')[0], no: first + Math.floor((i + black) / 2) }); // every text starts with the move
     });
-    const name = openingName(g.moves.slice(0, 16).map(u => c.move(toMove(u)).san)).split(':')[0];
+    const name = (g.analysis.opening ?? openingName(g.moves.slice(0, 16).map(u => c.move(toMove(u)).san))).split(':')[0]; // older reviews did not keep it
     if (name) (openings[name] ??= []).push(g);
   }
   const count = (cls, id) => moments.filter(m => m.cls === cls && (!id || m.game === id)).length;

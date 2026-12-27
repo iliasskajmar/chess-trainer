@@ -350,6 +350,7 @@ dialog[open] { animation: rise .4s var(--ease); }
 .games { list-style: none; padding: 0; margin: 14px 0; background: var(--raised); border-radius: 14px; overflow: hidden; }
 .games li { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 14px; padding: 6px 14px 6px 10px; } .games li + li { border-top: 1px solid var(--faint); }
 .games li:hover { background: var(--lift); }
+.others { margin-top: 24px; } .others summary { cursor: pointer; font-weight: 600; padding: 8px 0; } .others p { margin: 0; }
 .trash { border: 0; background: none; color: var(--muted); padding: 8px 10px; } .trash:not(.danger) span { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
 .trash.danger { color: #ffd6cf; background: rgb(239 90 70 / .2); }
 .games li > select { width: auto; margin-left: 50px; }
@@ -383,7 +384,7 @@ dialog[open] { animation: rise .4s var(--ease); }
 .spots li h3 { margin: 0 0 4px; } .spots .meter { margin: 10px 0; } .spots li p { margin: 0 0 6px; }
 .spot-moments { display: flex; flex-wrap: wrap; gap: 2px 14px; align-items: baseline; }
 .phases { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; } .phases button { margin-top: 10px; }
-.find { max-width: 640px; } .find .tabs { margin-bottom: 14px; }
+.find { max-width: 640px; } .find .row + p { margin: 12px 0 0; } .find .tabs { margin-bottom: 14px; }
 
 /* lessons and openings */
 .lessons li { position: relative; }
