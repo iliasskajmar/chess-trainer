@@ -300,10 +300,11 @@ export function analyse(game, lines, rated = []) {
 
 // A quick search can miss a deep combination and call a winning move a blunder. So the positions around each bad
 // move and each sacrifice are searched again, deeper, before the label counts. That can put a new move in doubt,
-// hence the loop.
-export async function confirm(game, lines, deeper) {
+// hence the loop. `pause` is awaited every few moves, so the page can draw in between.
+export async function confirm(game, lines, deeper, pause = () => {}) {
   const sure = new Set(), rated = [];
   for (;;) {
+    for (let n = 6; n < game.moves.length; n += 6) { analyse({ ...game, moves: game.moves.slice(0, n) }, lines, rated); await pause(); }
     const result = analyse(game, lines, rated);
     const spots = [...new Set(rated.flatMap((x, i) => x.r.doubt ? [i, i + 1] : []))].filter(i => !sure.has(i));
     if (!spots.length) return result;

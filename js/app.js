@@ -572,7 +572,7 @@ async function analyseWith(engines, game, fens, signal, look, onDone, onDeeper =
   game.analysis = await coach.confirm(game, lines, spots => {
     onDeeper();
     return analyseAll(spots.map(i => fens[i]), engines.map(e => fen => e.analyse(fen, signal, 2, 'depth 15 movetime 400')), undefined, 1);
-  });
+  }, () => document.hidden ? null : new Promise(r => setTimeout(r))); // browsers slow down timers in hidden tabs
   game.analysis.best = game.analysis.best.map(pv => pv.slice(0, 8));
   keep();
 }
@@ -699,7 +699,7 @@ function reviewGame(game, signal, start) {
     if (b) sheet.scrollTop = b.offsetTop - sheet.clientHeight / 2;
   }
   const verdict = (m, san, last) => [h('p', { className: `verdict ${m.cls}` }, html('span', '', badgeHtml(m.cls)), `${san} ${VERDICT[m.cls]}`),
-    h('p', {}, m.text.replace(/^\S+ is [^.]*\.\s*/, '') || '\u00a0'), h('p', { className: 'small muted' }, last)];
+    h('p', {}, (san.endsWith('#') ? 'It is checkmate.' : m.text.replace(/^\S+ is [^.]*\.\s*/, '')) || '\u00a0'), h('p', { className: 'small muted' }, last)];
   const whose = i => mover(i) === me ? 'Your move' : `${name(mover(i))}'s move`;
 
   function show(i, sound = true) {
@@ -886,7 +886,7 @@ const times = n => `${n} time${n > 1 ? 's' : ''}`;
 // Games are checked one by one behind the other pages, on engines of their own. Each is kept as soon as it is done,
 // so stopping loses nothing.
 let check = null;
-const checkTile = h('section', { className: 'tile check' });
+const checkTile = h('section', { className: 'tile checking' });
 const mine = () => S.games.filter(g => counts(g) && g.side);
 const unchecked = () => mine().filter(g => !g.analysis?.phases); // reviews without phases are from before the better brilliant moves
 const checkedText = () => { const all = mine().length; return `${all - unchecked().length} of ${all} games checked`; };

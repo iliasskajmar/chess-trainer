@@ -344,7 +344,7 @@ dialog[open] { animation: rise .4s var(--ease); }
 .navbar .icon-btn { justify-content: center; } .navbar .icon-btn span { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
 .analysing { display: grid; grid-template-columns: minmax(0, 420px) 1fr; gap: 40px; align-items: center; max-width: 980px; margin: 5vh auto 0; }
 .analysing .pc { transition-duration: .12s; }
-.check { margin-bottom: 12px; } .check h2 { margin-bottom: 8px; } .check p { margin: 0 0 12px; }
+.checking { margin-bottom: 12px; } .checking h2 { margin-bottom: 8px; } .checking p { margin: 0 0 12px; }
 .meter { height: 8px; border-radius: 99px; background: var(--faint); overflow: hidden; margin: 18px 0 10px; }
 .meter span { display: block; height: 100%; width: 0; background: var(--brass); border-radius: inherit; transition: width .25s; }
 
