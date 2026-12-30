@@ -361,11 +361,11 @@ export function weakSpots(games) {
 const points = g => g.result === '1/2-1/2' ? 0.5 : g.result === (g.side === 'w' ? '1-0' : '0-1') ? 1 : 0;
 const average = list => list.length ? Math.round(list.reduce((a, b) => a + b) / list.length * 10) / 10 : null;
 
-// What the player does well over all their reviewed games.
+// What the player does well: results from all their games, accuracy and best moves from the reviewed ones.
 export function strengths(games) {
-  const done = games.filter(g => g.analysis && g.side), openings = {}, moments = [];
+  const mine = games.filter(g => g.side), done = mine.filter(g => g.analysis), openings = {}, moments = [];
   const sum = list => ({ games: list.length, won: list.filter(g => points(g) === 1).length, drawn: list.filter(g => points(g) === 0.5).length,
-    accuracy: average(list.map(g => g.analysis.accuracy[g.side]).filter(a => a !== null)) });
+    accuracy: average(list.filter(g => g.analysis).map(g => g.analysis.accuracy[g.side]).filter(a => a !== null)) });
   for (const g of done) {
     const c = new Chess(g.startFen), odd = c.turn() === g.side ? 0 : 1, first = c.moveNumber(), black = c.turn() === 'b' ? 1 : 0;
     g.analysis.moves.forEach((m, i) => {
@@ -378,7 +378,7 @@ export function strengths(games) {
   const count = (cls, id) => moments.filter(m => m.cls === cls && (!id || m.game === id)).length;
   const shine = done.map(g => ({ id: g.id, brilliant: count('brilliant', g.id), great: count('great', g.id) }))
     .sort((a, b) => b.brilliant - a.brilliant || b.great - a.great)[0];
-  return { all: sum(done), w: sum(done.filter(g => g.side === 'w')), b: sum(done.filter(g => g.side === 'b')),
+  return { all: sum(mine), w: sum(mine.filter(g => g.side === 'w')), b: sum(mine.filter(g => g.side === 'b')),
     brilliant: count('brilliant'), great: count('great'), shine: shine?.brilliant + shine?.great ? shine : null,
     moments: moments.sort((a, b) => (a.cls === 'great') - (b.cls === 'great')).slice(0, 6), // sort keeps the newest games first
     // A handful of moves is too short to call a game good.

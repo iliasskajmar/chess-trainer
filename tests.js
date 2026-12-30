@@ -205,13 +205,13 @@ await test('weak spots rank by cost, only count you, and split the game into par
   const p = C.weakSpots([long, long]);
   eq([p.phases.map(x => x.accuracy === null), p.weakest.id, p.phases[0].accuracy], [[false, false, true], 'middlegame', 100]);
 });
-await test('strengths only count your own moves and need real games', () => {
+await test('strengths only count your own moves, and results count every game', () => {
   const start = new Chess().fen(), mv = (cls, san) => ({ cls, text: `${san} is good.` });
   const g = (id, side, result, acc, moves, labels) => ({ id, side, result, startFen: start, moves, analysis: { accuracy: { w: acc, b: acc }, moves: labels } });
   const long = Array.from({ length: 24 }, (_, i) => ['g1f3', 'g8f6', 'f3g1', 'f6g8'][i % 4]), good = long.map(() => mv('good', 'Nf3'));
   const s = C.strengths([g('short', 'w', '1-0', 99, ['e2e4', 'e7e5'], [mv('great', 'e4'), mv('brilliant', 'e5')]), g('long', 'b', '0-1', 80, long, good.with(3, mv('brilliant', 'Ng8')).with(2, mv('brilliant', 'Ng1'))),
     g('lost', 'w', '0-1', 60, ['e2e4', 'e7e5'], [mv('good', 'e4'), mv('good', 'e5')]), { ...g('new', 'w', '1-0', 1, [], []), analysis: null }]);
-  eq([s.all, s.w.won, s.b.won], [{ games: 3, won: 2, drawn: 0, accuracy: 79.7 }, 1, 1]);
+  eq([s.all, s.w.won, s.b.won], [{ games: 4, won: 3, drawn: 0, accuracy: 79.7 }, 2, 1]);
   eq([s.brilliant, s.great, s.shine.id, s.moments.map(m => [m.game, m.san, m.no])], [1, 1, 'long', [['long', 'Ng8', 2], ['short', 'e4', 1]]]);
   eq([s.best, s.openings.map(o => [o.name, o.score])], [['long'], [['Open Game', 0.5]]]);
   eq([C.strengths([]).shine, C.strengths([]).all.accuracy], [null, null]);
@@ -255,6 +255,10 @@ await test('older reviews get the new labels without a new search', () => {
   const a = C.analyse(g, lines), old = { ...a, v: 2, moves: a.moves.map(m => ({ ...m, cls: 'good' })), accuracy: { w: 1, b: 1 } };
   const now = C.relabel(cleanState({ games: [{ ...g, analysis: old }] }).games[0]);
   eq([now.v, now.moves.map(m => m.cls), now.scores, now.accuracy], [3, ['book', 'book', 'inaccuracy'], a.scores, a.accuracy]);
+});
+await test('games that are not reviewed yet count in the results', () => {
+  const s = C.strengths([{ side: 'w', result: '1-0' }, { side: 'b', result: '1-0' }, { side: null, result: '1-0' }].map((g, i) => ({ ...g, id: `${i}`, analysis: null, startFen: new Chess().fen(), moves: ['e2e4'] })));
+  eq([s.all, s.w.won, s.brilliant, s.best], [{ games: 2, won: 1, drawn: 0, accuracy: null }, 1, 0, []]);
 });
 await test('brilliant needs a real sacrifice', () => {
   // Greek gift: Bxh7+ gives a bishop for a pawn.
