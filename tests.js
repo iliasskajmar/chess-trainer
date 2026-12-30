@@ -212,9 +212,9 @@ await test('strengths only count your own moves, and results count every game', 
   const s = C.strengths([g('short', 'w', '1-0', 99, ['e2e4', 'e7e5'], [mv('great', 'e4'), mv('brilliant', 'e5')]), g('long', 'b', '0-1', 80, long, good.with(3, mv('brilliant', 'Ng8')).with(2, mv('brilliant', 'Ng1'))),
     g('lost', 'w', '0-1', 60, ['e2e4', 'e7e5'], [mv('good', 'e4'), mv('good', 'e5')]), { ...g('new', 'w', '1-0', 1, [], []), analysis: null }]);
   eq([s.all, s.w.won, s.b.won], [{ games: 4, won: 3, drawn: 0, accuracy: 79.7 }, 2, 1]);
-  eq([s.brilliant, s.great, s.shine.id, s.moments.map(m => [m.game, m.san, m.no])], [1, 1, 'long', [['long', 'Ng8', 2], ['short', 'e4', 1]]]);
+  eq([s.brilliant, s.great, s.bright, s.moments.map(m => [m.game, m.san, m.no])], [1, 1, [{ id: 'long', brilliant: 1, great: 0 }], [['long', 'Ng8', 2], ['short', 'e4', 1]]]);
   eq([s.best, s.openings.map(o => [o.name, o.score])], [['long'], [['Open Game', 0.5]]]);
-  eq([C.strengths([]).shine, C.strengths([]).all.accuracy], [null, null]);
+  eq([C.strengths([]).bright, C.strengths([]).all.accuracy], [[], null]);
 });
 await test('every weak spot has puzzles that fit', async () => {
   const text = typeof process === 'object' ? (await import('node:fs')).readFileSync(new URL('./puzzles.txt', import.meta.url), 'utf8') : await (await fetch('puzzles.txt')).text(), all = parse(text);

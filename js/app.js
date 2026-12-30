@@ -923,13 +923,16 @@ function weak(signal, tab = 'well') {
   const figure = (value, label) => h('div', {}, h('strong', {}, String(value)), h('span', {}, label));
   const record = r => `${r.won} won${r.drawn ? `, ${r.drawn} drawn` : ''}, ${r.games - r.won - r.drawn} lost`;
   const row = (title, r) => h('li', {}, h('div', {}, h('strong', {}, title), h('small', {}, r.games ? `${many(r.games, 'game')}: ${record(r)}` : 'No games yet')), r.accuracy !== null && h('span', {}, `${r.accuracy}%`));
+  const bestGame = (g, value, label) => h('li', {}, h('button', { type: 'button', className: 'game-row', onclick: () => go('review', g.id) }, resultChip(g),
+    h('span', { className: 'g-main' }, h('strong', {}, `${resultWord(g)} against ${opponent(g)}`), h('small', {}, gameDetail(g))), h('span', { className: 'g-acc' }, h('strong', {}, value), h('small', {}, label))));
   const well = () => [
-    h('div', {}, h('section', { className: 'tile' }, h('h2', {}, 'Your best games'),
-      best.best.length ? h('ul', { className: 'best-games' }, best.best.map(id => { const g = game(id); return h('li', {}, h('button', { type: 'button', className: 'game-row', onclick: () => go('review', id) }, resultChip(g),
-        h('span', { className: 'g-main' }, h('strong', {}, `${resultWord(g)} against ${opponent(g)}`), h('small', {}, gameDetail(g))), h('span', { className: 'g-acc' }, h('strong', {}, `${g.analysis.accuracy[g.side]}%`), h('small', {}, 'accuracy')))); }))
+    h('div', {}, h('section', { className: 'tile' }, h('h2', {}, 'Your most accurate games'),
+      best.best.length ? h('ul', { className: 'best-games' }, best.best.map(id => { const g = game(id); return bestGame(g, `${g.analysis.accuracy[g.side]}%`, 'accuracy'); }))
         : h('p', { className: 'muted' }, 'Games of ten moves or more show up here, the most accurate first.')),
+    h('section', { className: 'tile' }, h('h2', {}, 'Your most brilliant games'),
+      best.bright.length ? h('ul', { className: 'best-games' }, best.bright.map(b => bestGame(game(b.id), String(b.brilliant), 'brilliant')))
+        : h('p', { className: 'muted' }, 'Games with a brilliant move show up here, the most brilliant first.')),
     h('section', { className: 'tile' }, h('h2', {}, 'Your best moves'),
-      best.shine && h('p', {}, `Your brightest game: ${[best.shine.brilliant && `${best.shine.brilliant} brilliant`, best.shine.great && `${best.shine.great} great`].filter(Boolean).join(' and ')} against ${opponent(game(best.shine.id))}. `, button('Open it', () => go('review', best.shine.id), 'link')),
       best.moments.length ? h('ul', { className: 'best-moves' }, best.moments.map(m => h('li', {}, html('span', '', badgeHtml(m.cls)), moment(m), h('small', { className: 'muted' }, LABEL[m.cls]))))
         : h('p', { className: 'muted' }, 'No brilliant or great moves yet. A brilliant move is a good sacrifice, a great one is the only good move.'))),
     h('section', { className: 'tile' }, h('h2', {}, 'White, Black and openings'), h('ul', { className: 'rows' }, row('With White', best.w), row('With Black', best.b), best.openings.map(o => row(o.name, o))),

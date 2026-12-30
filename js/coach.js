@@ -376,10 +376,10 @@ export function strengths(games) {
     if (name) (openings[name] ??= []).push(g);
   }
   const count = (cls, id) => moments.filter(m => m.cls === cls && (!id || m.game === id)).length;
-  const shine = done.map(g => ({ id: g.id, brilliant: count('brilliant', g.id), great: count('great', g.id) }))
-    .sort((a, b) => b.brilliant - a.brilliant || b.great - a.great)[0];
+  const bright = done.map(g => ({ id: g.id, brilliant: count('brilliant', g.id), great: count('great', g.id) })).filter(g => g.brilliant)
+    .sort((a, b) => b.brilliant - a.brilliant || b.great - a.great).slice(0, 3);
   return { all: sum(mine), w: sum(mine.filter(g => g.side === 'w')), b: sum(mine.filter(g => g.side === 'b')),
-    brilliant: count('brilliant'), great: count('great'), shine: shine?.brilliant + shine?.great ? shine : null,
+    brilliant: count('brilliant'), great: count('great'), bright,
     moments: moments.sort((a, b) => (a.cls === 'great') - (b.cls === 'great')).slice(0, 6), // sort keeps the newest games first
     // A handful of moves is too short to call a game good.
     best: done.filter(g => g.analysis.accuracy[g.side] !== null && g.moves.length >= 20).sort((a, b) => b.analysis.accuracy[b.side] - a.analysis.accuracy[a.side]).slice(0, 3).map(g => g.id),
