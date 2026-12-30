@@ -150,13 +150,16 @@ function coachBubble() {
 
 // ---------- Home ----------
 
+const atHome = () => document.querySelector('#club').classList.contains('above');
+
 // The room from above: what is waiting at each table, and one button for what comes next.
 function home() {
   const now = Date.now(), due = S.puzzles.filter(p => !p.done && p.due <= now).sort((a, b) => a.due - b.due);
   const counted = S.games.filter(counts), unreviewed = counted.filter(g => !g.analysis && g.side), last = counted[0], spot = coach.weakSpots(counted).themes[0];
   const next = S.current ? ['Your game is waiting.', 'Continue game', () => go('play')]
     : due.length ? [`${due.length} puzzle${due.length > 1 ? 's' : ''} you missed ${due.length > 1 ? 'are' : 'is'} ready to repeat.`, 'Solve puzzles', () => go('puzzles')]
-    : unreviewed.length ? [`${unreviewed.length} game${unreviewed.length > 1 ? 's have' : ' has'} not been reviewed yet.`, 'Review now', () => go('review', unreviewed[0].id)]
+    : check ? ['The coach is checking your games.', 'See how far', () => go('weak')]
+    : unreviewed.length ? [`${unreviewed.length} game${unreviewed.length > 1 ? 's have' : ' has'} not been reviewed yet.`, 'Review now', () => unreviewed.length > 1 ? go('weak') : go('review', unreviewed[0].id)]
     : ['Pick a table.', 'Play a game', () => go('play')];
   document.querySelector('.next').replaceChildren(h('p', {}, next[0]), button(next[1], next[2], 'primary'));
   document.querySelector('.level').replaceChildren(h('strong', {}, String(S.level)), h('span', {}, ` ${band(S.level)}`));
@@ -166,7 +169,7 @@ function home() {
   sign('play', S.current ? `Move ${moveNo(finalFen(S.current))} against Club bot ${S.current.opp}` : `Your level: ${S.level}`, S.current ? finalFen(S.current) : DEFAULT_POSITION, S.current?.side === 'b');
   sign('puzzles', due.length ? `${due.length} to repeat` : `${S.solved} solved`, due[0]?.fen ?? '6k1/5ppp/8/8/8/5N2/5PPP/3R2K1 w - - 0 1', due[0]?.fen.split(' ')[1] === 'b');
   sign('review', unreviewed.length ? `${unreviewed.length} to review` : last ? `${resultWord(last)} against ${opponent(last)}` : 'No games yet', last && finalFen(last), last?.side === 'b');
-  sign('weak', spot ? `To work on: ${coach.LABEL[spot.id].toLowerCase()}` : 'Your best and worst');
+  sign('weak', check ? checkedText() : spot ? `To work on: ${coach.LABEL[spot.id].toLowerCase()}` : 'Your best and worst');
   sign('import', 'Chess.com, Lichess');
   sign('lessons', `${S.lessons.length} of ${LESSONS.length} done`, lesson.steps[0].fen, lesson.steps[0].fen.split(' ')[1] === 'b');
   sign('openings', `${lines.filter(l => S.openings.includes(l)).length} of ${lines.length} lines`, 'r1bqkbnr/pppp1ppp/2n5/4p3/2B1P3/5N2/PPPP1PPP/RNBQK2R b KQkq - 3 3');
@@ -499,7 +502,7 @@ function importScreen(signal) {
       if (chosen.some(r => !r.pick.value)) return toast('Choose which side you played in each picked game.', 'bad');
       const added = chosen.map(r => ({ ...r.g, side: r.pick.value, id: newId(), analysis: null }));
       addGames(added);
-      added.length === 1 ? go('review', added[0].id) : go('review', added.map(g => g.id));
+      added.length === 1 ? go('review', added[0].id) : startCheck(added);
     }, 'primary');
     list.replaceChildren(h('div', { className: 'pick-head' }, h('h2', {}, 'Pick games to review'), add), h('ul', { className: 'games' }, rows.map(r => r.el)));
     list.scrollIntoView({ block: 'start', behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth' });
@@ -547,7 +550,6 @@ async function relabelAll() {
 }
 
 async function review(signal, arg) {
-  if (Array.isArray(arg)) return reviewMany(signal, arg);
   const game = S.games.find(g => g.id === (arg?.id ?? arg));
   if (!game) return gameList();
   if (!game.side) return askSide(game);
@@ -562,18 +564,24 @@ function askSide(game) {
       html('span', 'side-art', pieceSvg('k', s)), h('strong', {}, s === 'w' ? 'White' : 'Black'), h('span', {}, n))))));
 }
 
-// Half the processor, at most six engines, so the computer stays usable. They stay on from one game to the next.
-function startEngines() {
-  const helpers = Array.from({ length: Math.max(0, Math.min(6, Math.floor(cores / 2)) - 1) }, newWorker);
-  return { all: [engine, ...helpers.map(createEngine)], stop() { for (const w of helpers) w.terminate(); } };
+// Half the processor, at most six engines, so the computer stays usable.
+const helperCount = Math.max(1, Math.min(6, Math.floor(cores / 2)));
+const fensOf = game => { const c = new Chess(game.startFen); return [c.fen(), ...game.moves.map(m => { c.move(toMove(m)); return c.fen(); })]; };
+async function analyseWith(engines, game, fens, signal, look, onDone, onDeeper = () => {}) {
+  const lines = await analyseAll(fens, engines.map(look), onDone);
+  game.analysis = await coach.confirm(game, lines, spots => {
+    onDeeper();
+    return analyseAll(spots.map(i => fens[i]), engines.map(e => fen => e.analyse(fen, signal, 2, 'depth 15 movetime 400')), undefined, 1);
+  });
+  game.analysis.best = game.analysis.best.map(pv => pv.slice(0, 8));
+  keep();
 }
 
 // Shows the game flicking past on the board while the engine works through it.
-async function analyseGame(game, signal, heading = 'Analysing your game', stop = button('Cancel', () => go('review'), 'small'), team) {
-  const c = new Chess(game.startFen), fens = [c.fen(), ...game.moves.map(m => { c.move(toMove(m)); return c.fen(); })];
-  const board = new Board({ flipped: game.side === 'b' }), bar = h('div', { className: 'meter' }, h('span'));
+async function analyseGame(game, signal) {
+  const fens = fensOf(game), board = new Board({ flipped: game.side === 'b' }), bar = h('div', { className: 'meter' }, h('span'));
   const count = h('p', { className: 'muted' });
-  main.replaceChildren(h('section', { className: 'analysing' }, board.el, h('div', {}, h('h1', {}, heading), h('p', { className: 'lead' }, versus(game)), bar, count, stop)));
+  main.replaceChildren(h('section', { className: 'analysing' }, board.el, h('div', {}, h('h1', {}, 'Analysing your game'), h('p', { className: 'lead' }, versus(game)), bar, count, button('Cancel', () => go('review'), 'small'))));
   const progress = n => {
     const i = Math.min(n, fens.length - 1);
     board.show(fens[i], { last: game.moves[i - 1] });
@@ -581,23 +589,10 @@ async function analyseGame(game, signal, heading = 'Analysing your game', stop =
     bar.firstChild.style.width = `${n / fens.length * 100}%`;
   };
   progress(0);
-  const engines = team ?? startEngines();
+  const helpers = Array.from({ length: helperCount - 1 }, newWorker);
   try {
-    const lines = await analyseAll(fens, engines.all.map(e => async fen => studied.get(fen) ?? quickLook(e, fen, signal)), progress);
-    game.analysis = await coach.confirm(game, lines, spots => {
-      count.textContent = 'Checking the big moments again';
-      return analyseAll(spots.map(i => fens[i]), engines.all.map(e => fen => e.analyse(fen, signal, 2, 'depth 15 movetime 400')), undefined, 1);
-    });
-  } finally { if (!team) engines.stop(); }
-  game.analysis.best = game.analysis.best.map(pv => pv.slice(0, 8));
-  keep();
-}
-
-async function reviewMany(signal, ids) {
-  const games = S.games.filter(g => ids.includes(g.id));
-  const engines = startEngines();
-  try { for (const [i, g] of games.entries()) if (!g.analysis) await analyseGame(g, signal, `Analysing game ${i + 1} of ${games.length}`, undefined, engines); } finally { engines.stop(); }
-  go('review');
+    await analyseWith([engine, ...helpers.map(createEngine)], game, fens, signal, e => async fen => studied.get(fen) ?? quickLook(e, fen, signal), progress, () => { count.textContent = 'Checking the big moments again'; });
+  } finally { for (const w of helpers) w.terminate(); }
 }
 
 function gameList() {
@@ -607,7 +602,7 @@ function gameList() {
   if (!S.games.length) { main.append(h('div', { className: 'row' }, button('Play a game', () => go('play'), 'primary'), button('Import games', () => go('import')))); return; }
   if (top.length) main.append(h('section', { className: 'tile weak' }, h('h2', {}, `What costs you most in ${done.length} reviewed game${done.length > 1 ? 's' : ''}`),
     h('ol', {}, top.slice(0, 3).map(t => h('li', {}, h('strong', {}, coach.LABEL[t.id]), h('span', {}, times(t.count))))), button('See your weak spots', () => go('weak', 'work'), 'primary small')));
-  if (waiting.length > 1) main.firstChild.append(button(`Review all ${waiting.length} waiting games`, () => go('review', waiting.map(g => g.id))));
+  if (waiting.length > 1) main.firstChild.append(button(`Review all ${waiting.length} waiting games`, () => startCheck(waiting)));
   const list = games => h('ul', { className: 'games' }, games.map(g => {
     const acc = g.analysis?.accuracy[g.side];
     const del = iconButton('trash', 'Delete', () => {
@@ -888,31 +883,67 @@ async function tryMove(fen, uci, signal) {
 
 const times = n => `${n} time${n > 1 ? 's' : ''}`;
 
-// Checks games one by one and keeps each as soon as it is done, so stopping loses nothing.
-async function checkGames(signal, games) {
-  const left = h('p', { className: 'muted' }), stop = h('div', {}, left, button('Stop and see what you have', () => go('weak'), 'small'));
-  const engines = startEngines(), start = performance.now();
+// Games are checked one by one behind the other pages, on engines of their own. Each is kept as soon as it is done,
+// so stopping loses nothing.
+let check = null;
+const checkTile = h('section', { className: 'tile check' });
+const mine = () => S.games.filter(g => counts(g) && g.side);
+const unchecked = () => mine().filter(g => !g.analysis?.phases); // reviews without phases are from before the better brilliant moves
+const checkedText = () => { const all = mine().length; return `${all - unchecked().length} of ${all} games checked`; };
+
+function drawCheck() {
+  if (check) {
+    const { games, done, start, engines } = check, minutes = Math.ceil((performance.now() - start) / done * (games.length - done) / 60000);
+    const bar = h('div', { className: 'meter' }, h('span'));
+    bar.firstChild.style.width = `${done / games.length * 100}%`;
+    if (!checkTile.querySelector('.meter')) checkTile.replaceChildren(h('h2'), bar, h('p', { className: 'muted small' }), button('Stop', () => check?.stop.abort(), 'small'));
+    checkTile.querySelector('.meter').replaceWith(bar);
+    checkTile.querySelector('p').textContent = `${done > engines ? `About ${minutes} minute${minutes > 1 ? 's' : ''} left. ` : ''}You can use the rest of the app, just keep it open.`;
+  } else {
+    const left = unchecked(), start = n => () => startCheck(left.slice(0, n));
+    checkTile.replaceChildren(h('h2'), h('p', {}, 'How many more should the coach check now?'),
+      h('div', { className: 'row' }, [10, 50, 100, 300].filter(n => n < left.length).map(n => button(String(n), start(n))), button(`All ${left.length}`, start(left.length))));
+  }
+  checkTile.querySelector('h2').textContent = checkedText();
+  if (check && main.contains(checkTile)) checkTile.refresh();
+}
+
+async function checkGames(games) {
+  const workers = Array.from({ length: helperCount }, newWorker), engines = workers.map(createEngine), stop = new AbortController(), { signal } = stop;
+  check = { games, stop, engines: engines.length, done: 0, start: performance.now() };
+  drawCheck();
   try {
-    for (const [i, g] of games.entries()) {
-      const minutes = Math.ceil((performance.now() - start) / i * (games.length - i) / 60000);
-      if (i > 2) left.textContent = `About ${minutes} minute${minutes > 1 ? 's' : ''} left. You can stop now and go on later.`;
-      await analyseGame(g, signal, games.length > 1 ? `Checking game ${i + 1} of ${games.length}` : 'Checking your game', stop, engines);
-    }
-  } finally { engines.stop(); }
+    const queue = games.values(); // shared: every engine takes the next game, so none of them waits
+    await Promise.all(engines.map(async engine => {
+      for (const g of queue) {
+        if (S.games.includes(g) && !g.analysis?.phases) await analyseWith([engine], g, fensOf(g), signal, e => fen => e.analyse(fen, signal, 2, 'depth 10 movetime 500'));
+        signal.throwIfAborted();
+        check.done++;
+        drawCheck();
+        if (atHome()) club.sign('weak').querySelector('small').textContent = checkedText();
+      }
+    }));
+  } finally {
+    for (const w of workers) w.terminate();
+    check = null;
+    drawCheck();
+    if (atHome()) home(); else if (main.contains(checkTile)) go('weak', checkTile.dataset.tab);
+  }
+}
+function startCheck(games) {
+  if (check) check.games.push(...games.filter(g => !check.games.includes(g))); else guard(checkGames)([...games]);
   go('weak');
 }
 
 // Two sides of the same games: what the player does well, and what to work on.
 function weak(signal, tab = 'well') {
   const counted = S.games.filter(counts), all = counted.filter(g => g.side).length, w = coach.weakSpots(counted), top = w.themes[0];
-  const waiting = counted.filter(g => g.side && !g.analysis?.phases), old = waiting.filter(g => g.analysis).length; // reviews without phases are from before the better brilliant moves
   const most = top?.count > 1 && `You lose most to ${SPOTS[top.id].say}`, worst = w.weakest && `play worst in the ${w.weakest.id}`;
   main.append(h('div', { className: 'import-head' }, h('h1', {}, 'How you play'),
     h('p', { className: 'lead' }, !all ? 'Bring in your games. You will see your best games and moves, and the mistakes that cost you most, with puzzles on exactly those.'
       : tab === 'well' ? 'Your best games, your best moves, and where you score most.'
       : most && worst ? `${most}, and you ${worst}.` : most ? `${most}.` : worst ? `You ${worst}.` : 'No clear weak spot yet. More games will show it.')));
-  const unchecked = waiting.length ? h('section', { className: 'tile' }, h('p', {}, [waiting.length > old && `${waiting.length - old} of your games ${waiting.length - old > 1 ? 'are' : 'is'} not checked yet. `, old > 0 && `${old} ${old > 1 ? 'were' : 'was'} checked with the old move ratings.`]), button(waiting.length > 1 ? 'Check them now' : 'Check it now', guard(() => checkGames(signal, waiting)), 'small')) : null;
-  if (!all) return main.append(h('div', { className: 'stack' }, unchecked, findGames(signal), S.level !== null && levelTile()));
+  if (!all) return main.append(h('div', { className: 'stack' }, findGames(signal), S.level !== null && levelTile()));
 
   const practise = (id, text = 'Practise') => button(text, () => go('puzzles', { id }), 'primary small');
   const moment = m => {
@@ -954,12 +985,19 @@ function weak(signal, tab = 'well') {
     t.setAttribute('aria-selected', key === tab);
     return t;
   }));
-  main.append(h('section', { className: 'tile figures' }, figure(many(best.all.games, 'game'), record(best.all)), figure(best.all.accuracy === null ? '–' : `${best.all.accuracy}%`, w.games < all ? `accuracy in ${many(w.games, 'checked game')}` : 'average accuracy'),
-    figure(best.brilliant, `brilliant move${best.brilliant === 1 ? '' : 's'}`), figure(best.great, `great move${best.great === 1 ? '' : 's'}`)), tabs);
+  if (check || unchecked().length) { checkTile.dataset.tab = tab; drawCheck(); main.append(checkTile); }
+  const figures = h('section', { className: 'tile figures' });
+  checkTile.refresh = () => {
+    const { all: { games, accuracy, ...rest }, brilliant, great } = coach.strengths(mine()), checked = mine().filter(g => g.analysis).length;
+    figures.replaceChildren(figure(many(games, 'game'), record({ games, ...rest })), figure(accuracy === null ? '–' : `${accuracy}%`, checked < games ? `accuracy in ${many(checked, 'checked game')}` : 'average accuracy'),
+      figure(brilliant, `brilliant move${brilliant === 1 ? '' : 's'}`), figure(great, `great move${great === 1 ? '' : 's'}`));
+  };
+  checkTile.refresh();
+  main.append(figures, tabs);
   const [left, right] = tab === 'well' ? well() : work();
   main.append(w.games < 5 ? h('p', { className: 'muted small' }, 'With more games this gets more reliable.') : '',
     h('div', { className: 'spots' }, left, h('div', {}, right,
-        unchecked, levelTile(), findGames(signal))));
+        levelTile(), findGames(signal))));
 }
 
 // Username first, then how many games to check.
@@ -982,14 +1020,10 @@ function findGames(signal) {
       signal.throwIfAborted();
       const ready = games.filter(g => g.side && g.moves.length >= 10); // shorter ones were abandoned
       S.account = { site, user: name.value.trim() }; keep();
-      if (!ready.length) return toast('No new games found.', 'bad');
-      const added = ready.map(g => ({ ...g, id: newId(), added: false, analysis: null }));
-      addGames(added);
-      const start = n => guard(() => checkGames(signal, added.slice(0, n)));
-      box.replaceChildren(h('h2', {}, `${ready.length} new game${ready.length > 1 ? 's' : ''} added`), h('p', {}, 'How many should the coach check now?'),
-        h('div', { className: 'row' }, [10, 50, 100, 300].filter(n => n < ready.length).map(n => button(String(n), start(n))), button(`All ${ready.length}`, start(ready.length))),
-        h('p', { className: 'small muted' }, 'Newest games first. Each one takes a few seconds. You can stop at any time and go on later.'),
-        button('Not now', () => go('weak'), 'link'));
+      addGames(ready.map(g => ({ ...g, id: newId(), added: false, analysis: null })));
+      const news = ready.length ? `${ready.length} new game${ready.length > 1 ? 's' : ''} added.` : 'No new games found.';
+      if (ready.length || unchecked().length) go('weak');
+      toast(news, ready.length ? '' : 'bad');
     } finally { submit.disabled = false; submit.textContent = 'Find my games'; }
   });
   box.append(h('h2', {}, S.games.some(g => counts(g) && g.analysis) ? 'Add more games' : 'Where do you play?'), tabs, form);
@@ -1362,7 +1396,7 @@ restore.onchange = guard(async () => {
   const next = cleanState(raw);
   const ask = h('dialog', {}, h('form', { method: 'dialog', className: 'stack' }, h('p', {}, `Replace what is saved here (${S.games.length} games) with the backup (${next.games.length} games)?`),
     h('div', { className: 'row' }, h('button', { value: 'yes', className: 'primary' }, 'Replace'), h('button', { value: '' }, 'Cancel'))));
-  ask.onclose = () => { ask.remove(); if (ask.returnValue === 'yes') { S = next; keep(); go('home'); relabelAll(); } };
+  ask.onclose = () => { ask.remove(); if (ask.returnValue === 'yes') { check?.stop.abort(); S = next; keep(); go('home'); relabelAll(); } };
   document.body.append(ask);
   ask.showModal();
 });
