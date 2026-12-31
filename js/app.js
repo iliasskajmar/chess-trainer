@@ -961,7 +961,7 @@ function weak(signal, tab = 'well') {
       best.best.length ? h('ul', { className: 'best-games' }, best.best.map(id => { const g = game(id); return bestGame(g, `${g.analysis.accuracy[g.side]}%`, 'accuracy'); }))
         : h('p', { className: 'muted' }, 'Games of ten moves or more show up here, the most accurate first.')),
     h('section', { className: 'tile' }, h('h2', {}, 'Your most brilliant games'),
-      best.bright.length ? h('ul', { className: 'best-games' }, best.bright.map(b => bestGame(game(b.id), String(b.brilliant), 'brilliant')))
+      best.bright.length ? h('ul', { className: 'best-games all' }, best.bright.map(b => bestGame(game(b.id), String(b.brilliant), 'brilliant')))
         : h('p', { className: 'muted' }, 'Games with a brilliant move show up here, the most brilliant first.')),
     h('section', { className: 'tile' }, h('h2', {}, 'Your best moves'),
       best.moments.length ? h('ul', { className: 'best-moves' }, best.moments.map(m => h('li', {}, html('span', '', badgeHtml(m.cls)), moment(m), h('small', { className: 'muted' }, LABEL[m.cls]))))

@@ -378,7 +378,7 @@ export function strengths(games) {
   }
   const count = (cls, id) => moments.filter(m => m.cls === cls && (!id || m.game === id)).length;
   const bright = done.map(g => ({ id: g.id, brilliant: count('brilliant', g.id), great: count('great', g.id) })).filter(g => g.brilliant)
-    .sort((a, b) => b.brilliant - a.brilliant || b.great - a.great).slice(0, 3);
+    .sort((a, b) => b.brilliant - a.brilliant || b.great - a.great);
   return { all: sum(mine), w: sum(mine.filter(g => g.side === 'w')), b: sum(mine.filter(g => g.side === 'b')),
     brilliant: count('brilliant'), great: count('great'), bright,
     moments: moments.sort((a, b) => (a.cls === 'great') - (b.cls === 'great')).slice(0, 6), // sort keeps the newest games first
